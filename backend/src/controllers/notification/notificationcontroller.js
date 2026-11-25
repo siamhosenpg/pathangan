@@ -11,35 +11,34 @@ import {
 const getPushMessage = (type, actorName) => {
   const messages = {
     follow: {
-      title: "নতুন ফলোয়ার",
-      body: `${actorName} তোমাকে follow করেছে`,
+      title: "New follower",
+      body: `${actorName} started following you`,
     },
     like: {
-      title: "নতুন লাইক",
-      body: `${actorName} তোমার পোস্টে like দিয়েছে`,
+      title: "New Support",
+      body: `${actorName} supported your post`,
     },
     comment: {
-      title: "নতুন মন্তব্য",
-      body: `${actorName} তোমার পোস্টে comment করেছে`,
+      title: "New comment",
+      body: `${actorName} commented on your post`,
     },
     reply: {
-      title: "নতুন রিপ্লাই",
-      body: `${actorName} তোমার comment এ reply করেছে`,
+      title: "New reply",
+      body: `${actorName} replied to your comment`,
     },
     rating: {
-      title: "নতুন রেটিং",
-      body: `${actorName} তোমার উত্তরে rating দিয়েছে`,
+      title: "New rating",
+      body: `${actorName} rated your answer`,
     },
     share: {
-      title: "নতুন শেয়ার",
-      body: `${actorName} তোমার পোস্ট share করেছে`,
+      title: "New share",
+      body: `${actorName} shared your post`,
     },
   };
 
-  return messages[type] || { title: "নতুন নোটিফিকেশন", body: actorName };
+  return messages[type] || { title: "New notification", body: actorName };
 };
 
-// ===================== PUSH SENDER (internal) =====================
 const sendPushForNotification = async ({
   userId,
   actorId,
@@ -50,7 +49,7 @@ const sendPushForNotification = async ({
   try {
     const [recipient, actor] = await Promise.all([
       User.findById(userId).select("pushToken").lean(),
-      User.findById(actorId).select("name profileImage").lean(),
+      User.findById(actorId).select("name username userid profileImage").lean(),
     ]);
 
     if (!recipient?.pushToken || !actor?.name) return;
@@ -67,6 +66,9 @@ const sendPushForNotification = async ({
         postId: postId ? postId.toString() : "",
         commentId: commentId ? commentId.toString() : "",
         actorId: actorId.toString(),
+        // follow নোটিফিকেশনে প্রোফাইল খুলতে লাগবে
+        actorUsername: actor.username || "",
+        actorUserid: actor.userid ? String(actor.userid) : "",
       },
     });
   } catch (pushErr) {
