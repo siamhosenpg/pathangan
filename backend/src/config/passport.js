@@ -1,6 +1,9 @@
 import passport from "passport";
 import { Strategy as GoogleStrategy } from "passport-google-oauth20";
 import User from "../models/usermodel.js";
+import { findOrCreateGoogleUser } from "../utils/googleUser.js";
+
+const isTrue = (v) => v === true || v === "true";
 
 passport.use(
   new GoogleStrategy(
@@ -11,51 +14,27 @@ passport.use(
     },
     async (_accessToken, _refreshToken, profile, done) => {
       try {
-        const email = profile.emails?.[0]?.value?.toLowerCase();
-        const googleId = profile.id;
-        const displayName = profile.displayName || "";
-        const photo = profile.photos?.[0]?.value || "";
+        const emailEntry = profile.emails?.[0];
+        const email = emailEntry?.value;
 
-        if (!email) return done(new Error("Google account has no email"), null);
+        // Google যে ইমেইল যাচাই করেনি, তা দিয়ে কারো account-এ ঢোকা বা account খোলা যাবে না
+        const verified =
+          isTrue(emailEntry?.verified) || isTrue(profile._json?.email_verified);
 
-        // ── Case 1: Email আগে থেকে আছে ──────────────────────────────
-        let user = await User.findOne({ email });
-
-        if (user) {
-          if (!user.googleId) {
-            user.googleId = googleId;
-            user.provider = user.provider === "local" ? "both" : "google";
-            if (!user.profileImage && photo) user.profileImage = photo;
-            await user.save();
-          }
-          return done(null, user);
+        if (!email || !verified) {
+          console.warn("Google login rejected: missing or unverified email");
+          return done(null, false); // → failureRedirect
         }
 
-        // ── Case 2: সম্পূর্ণ নতুন user ──────────────────────────────
-        const baseUsername = displayName
-          .toLowerCase()
-          .trim()
-          .replace(/\s+/g, "");
-
-        let username = "";
-        let isUnique = false;
-        while (!isUnique) {
-          const number = Math.floor(10 + Math.random() * 9990);
-          username = `${baseUsername}${number}`;
-          const taken = await User.findOne({ username });
-          if (!taken) isUnique = true;
-        }
-
-        user = await User.create({
-          name: displayName,
+        const user = await findOrCreateGoogleUser({
+          googleId: profile.id,
           email,
-          username,
-          googleId,
-          profileImage: photo,
-          provider: "google",
+          name: profile.displayName,
+          photo: profile.photos?.[0]?.value,
         });
 
-        return done(null, user);
+        // null: ইমেইলের account অন্য Google পরিচয়ের সাথে যুক্ত
+        return done(null, user || false);
       } catch (err) {
         return done(err, null);
       }

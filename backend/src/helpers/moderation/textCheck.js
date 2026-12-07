@@ -1,16 +1,10 @@
-import { checkBadText } from "./badTextFilter.js";
+import { checkBadText, FLAG_MESSAGES } from "./badTextFilter.js";
 
 // যেকোনো জায়গায় অশ্লীল / ক্ষতিকর text আছে কিনা দেখার জন্য।
 // string, array, বা একাধিক field একসাথে দেওয়া যায়:
 //   checkTexts(title, description, tags)
 //   checkTexts([a, b], c)
 // ফেরত দেয়: { flagged, flagType, message }
-
-const MESSAGES = {
-  obscene: "এই text-এ অশ্লীল ভাষা আছে",
-  harmful: "এই text-এ ক্ষতিকর বিষয় আছে",
-  obscene_and_harmful: "এই text-এ অশ্লীল ও ক্ষতিকর বিষয় আছে",
-};
 
 function collect(input, out) {
   if (typeof input === "string") {
@@ -52,7 +46,7 @@ export function checkTexts(...inputs) {
         ? "obscene"
         : "harmful";
 
-  return { flagged: true, flagType, message: MESSAGES[flagType] };
+  return { flagged: true, flagType, message: FLAG_MESSAGES[flagType] };
 }
 
 export const hasBadText = (...inputs) => checkTexts(...inputs).flagged;

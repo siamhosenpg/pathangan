@@ -1,124 +1,143 @@
 import User from "../models/usermodel.js";
 import bcrypt from "bcryptjs";
-import Follow from "../models/followModel.js";
-import { Expo } from "expo-server-sdk";
 import { getBlockedUserIds, getBlockRelation } from "../helpers/blockHelper.js";
 import { TERMS_VERSION } from "../config/terms.js";
+import {
+  PUBLIC_USER_SELECT,
+  OWNER_USER_SELECT,
+  toPublicUser,
+  toOwnerUser,
+} from "../helpers/serializer/userSerializer.js";
 
-// ===================== GET ALL USERS =====================
-export const getUsers = async (req, res) => {
-  try {
-    const blockedIds = await getBlockedUserIds(req.user?.id);
-
-    const users = await User.find({
-      accountStatus: { $nin: ["deleted", "banned", "deactivated"] },
-      ...(blockedIds.length > 0 && { _id: { $nin: blockedIds } }),
-    }).select("-password");
-    res.status(200).json(users);
-  } catch (err) {
-    res.status(500).json({ message: "Server error", error: err.message });
-  }
+const DEFAULT_ACTIVITY_STATS = {
+  totalRating: 0,
+  averageRating: 0,
+  totalPosts: 0,
+  totalLikesGiven: 0,
+  totalLikesReceived: 0,
+  totalComments: 0,
+  totalFollowers: 0,
+  totalFollowing: 0,
 };
 
-// ===================== GET SINGLE USER BY USERID =====================
-export const getUserById = async (req, res) => {
-  try {
-    const userid = Number(req.params.userid);
-    const user = await User.findOne({
-      userid,
-      accountStatus: { $nin: ["deleted", "banned", "deactivated"] },
-    }).select("-password");
+// আসল error server log-এ থাকবে, client-এ শুধু সাধারণ বার্তা যাবে
+const serverError = (res, label, err, message = "Server error") => {
+  console.error(`${label} error:`, err);
+  return res.status(500).json({ message });
+};
 
-    if (!user) return res.status(404).json({ message: "User not found" });
+// ===================== প্রোফাইলের response বানানো (দুই function-ই এটা ব্যবহার করে) =====================
+// মালিক হলে নিজের বাড়তি তথ্যসহ, অন্য কেউ হলে শুধু public field
+const buildProfileResponse = async (myId, user) => {
+  const isOwner = !!myId && myId.toString() === user._id.toString();
 
-    const myId = req.user?.id;
-    if (myId && myId.toString() !== user._id.toString()) {
-      const relation = await getBlockRelation(myId, user._id);
+  if (myId && !isOwner) {
+    const relation = await getBlockRelation(myId, user._id);
 
-      if (relation.blockedMe) {
-        return res.status(404).json({ message: "User not found" });
-      }
+    // সে আমাকে block করেছে → 404 (block-এর তথ্য leak হবে না)
+    if (relation.blockedMe) {
+      return { status: 404, body: { message: "User not found" } };
+    }
 
-      if (relation.blockedByMe) {
-        return res.status(200).json({
+    // আমি তাকে block করেছি → শুধু minimal info, যাতে Unblock বাটন দেখানো যায়
+    if (relation.blockedByMe) {
+      return {
+        status: 200,
+        body: {
           _id: user._id,
           userid: user.userid,
           username: user.username,
           name: user.name,
           profileImage: user.profileImage,
           isBlockedByMe: true,
-        });
-      }
+        },
+      };
     }
+  }
 
-    res.status(200).json(user);
+  const profile = isOwner ? toOwnerUser(user) : toPublicUser(user);
+  profile.activityStats = {
+    ...DEFAULT_ACTIVITY_STATS,
+    ...(profile.activityStats || {}),
+  };
+
+  return { status: 200, body: profile };
+};
+
+// ===================== GET ALL USERS =====================
+export const getUsers = async (req, res) => {
+  try {
+    // getUsersSchema আগেই যাচাই করেছে: page >= 1, limit 1–50 (ডিফল্ট 10)
+    const { page, limit } = req.validatedData.query;
+
+    const blockedIds = await getBlockedUserIds(req.user?.id);
+
+    const users = await User.find({
+      accountStatus: { $nin: ["deleted", "banned", "deactivated"] },
+      ...(blockedIds.length > 0 && { _id: { $nin: blockedIds } }),
+    })
+      .select(PUBLIC_USER_SELECT) // শুধু public field, ইমেইল/token ইত্যাদি নয়
+      .sort({ _id: 1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .lean();
+
+    res.status(200).json(users);
   } catch (err) {
-    res.status(500).json({ message: "Server error", error: err.message });
+    return serverError(res, "getUsers", err);
+  }
+};
+
+// ===================== GET SINGLE USER BY USERID =====================
+// নোট: এই function এখন কোনো route-এ লাগানো নেই।
+// route-এ লাগালে validate({ params: z.object({ userid: numericId }) }) যোগ করে
+// req.validatedData.params.userid ব্যবহার করবেন।
+export const getUserById = async (req, res) => {
+  try {
+    const userid = Number(req.params.userid);
+
+    const user = await User.findOne({
+      userid,
+      accountStatus: { $nin: ["deleted", "banned", "deactivated"] },
+    })
+      .select(OWNER_USER_SELECT)
+      .lean();
+
+    if (!user) return res.status(404).json({ message: "User not found" });
+
+    const { status, body } = await buildProfileResponse(req.user?.id, user);
+    res.status(status).json(body);
+  } catch (err) {
+    return serverError(res, "getUserById", err);
   }
 };
 
 // ===================== GET USER BY USERNAME =====================
 export const getUserByUsername = async (req, res) => {
   try {
-    const { username } = req.params;
-
-    if (!username) {
-      return res.status(400).json({ message: "Username is required" });
-    }
+    // validate middleware আগেই যাচাই + trim করে দিয়েছে
+    const { username } = req.validatedData.params;
 
     const user = await User.findOne({
       username,
       accountStatus: { $nin: ["deleted", "banned", "deactivated"] },
     })
-      .select("-password")
+      .select(OWNER_USER_SELECT)
       .lean();
 
     if (!user) return res.status(404).json({ message: "User not found" });
 
-    const myId = req.user?.id;
-    if (myId && myId.toString() !== user._id.toString()) {
-      const relation = await getBlockRelation(myId, user._id);
-
-      // সে আমাকে block করেছে → 404 (block-এর তথ্য leak হবে না)
-      if (relation.blockedMe) {
-        return res.status(404).json({ message: "User not found" });
-      }
-
-      // আমি তাকে block করেছি → শুধু minimal info, যাতে Unblock বাটন দেখানো যায়
-      if (relation.blockedByMe) {
-        return res.status(200).json({
-          _id: user._id,
-          userid: user.userid,
-          username: user.username,
-          name: user.name,
-          profileImage: user.profileImage,
-          isBlockedByMe: true,
-        });
-      }
-    }
-
-    user.activityStats = {
-      totalRating: 0,
-      averageRating: 0,
-      totalPosts: 0,
-      totalLikesGiven: 0,
-      totalLikesReceived: 0,
-      totalComments: 0,
-      totalFollowers: 0,
-      totalFollowing: 0,
-      ...(user.activityStats || {}),
-    };
-
-    res.status(200).json(user);
+    const { status, body } = await buildProfileResponse(req.user?.id, user);
+    res.status(status).json(body);
   } catch (err) {
-    res.status(500).json({ message: "Server error", error: err.message });
+    return serverError(res, "getUserByUsername", err);
   }
 };
 
 // ===================== UPDATE USER =====================
 export const updateUser = async (req, res) => {
   try {
-    const userid = Number(req.params.userid);
+    const { userid } = req.validatedData.params; // schema আগেই number বানিয়ে দিয়েছে
     const loggedInUserId = req.user.id;
 
     const user = await User.findOne({
@@ -134,39 +153,14 @@ export const updateUser = async (req, res) => {
         .json({ message: "You can only edit your own profile" });
     }
 
-    const updateData = {};
+    // .strict() থাকায় শুধু অনুমোদিত field-ই এখানে আসবে
+    // work / educations আগেই JSON parse হয়ে array হয়ে গেছে
+    const { password, ...updateData } = req.validatedData.body;
 
-    const allowedFields = [
-      "name",
-      "username",
-      "bio",
-      "aboutText",
-      "gender",
-      "location",
-    ];
-    allowedFields.forEach((field) => {
-      if (req.body[field] !== undefined) updateData[field] = req.body[field];
-    });
-
-    if (req.body.work) {
-      try {
-        updateData.work = JSON.parse(req.body.work);
-      } catch {
-        return res.status(400).json({ message: "Invalid work data" });
-      }
-    }
-
-    if (req.body.educations) {
-      try {
-        updateData.educations = JSON.parse(req.body.educations);
-      } catch {
-        return res.status(400).json({ message: "Invalid educations data" });
-      }
-    }
-
-    if (req.body.password) {
+    // খালি string ("") এলে পাসওয়ার্ড বদলাবে না
+    if (password) {
       const salt = await bcrypt.genSalt(10);
-      updateData.password = await bcrypt.hash(req.body.password, salt);
+      updateData.password = await bcrypt.hash(password, salt);
     }
 
     if (req.files) {
@@ -188,13 +182,17 @@ export const updateUser = async (req, res) => {
       user._id,
       { $set: updateData },
       { new: true },
-    ).select("-password");
+    ).select(OWNER_USER_SELECT); // moderationHistory, pushToken ইত্যাদি মালিকের কাছেও যাবে না
 
     res
       .status(200)
       .json({ message: "User updated successfully", user: updatedUser });
   } catch (err) {
-    res.status(500).json({ message: "Cannot update user", error: err.message });
+    // username আগে থেকেই অন্য কেউ নিয়ে থাকলে (unique index)
+    if (err.code === 11000 && err.keyPattern?.username) {
+      return res.status(409).json({ message: "Username is already taken" });
+    }
+    return serverError(res, "updateUser", err, "Cannot update user");
   }
 };
 
@@ -205,7 +203,7 @@ export const updateUser = async (req, res) => {
 // নোট: ভুল পাসওয়ার্ডে 401 দেওয়া যাবে না, কারণ app 401 পেলে user কে logout করে দেয়
 export const deleteUser = async (req, res) => {
   try {
-    const userid = Number(req.params.userid);
+    const { userid } = req.validatedData.params;
     const loggedInUserId = req.user?.id;
 
     const user = await User.findOne({
@@ -223,8 +221,10 @@ export const deleteUser = async (req, res) => {
     }
 
     // ── পরিচয় নিশ্চিত করা ──
+    // body-র format schema যাচাই করেছে; কোন field লাগবে তা account-এর ধরনের উপর নির্ভর করে
+    const { password, confirmText } = req.validatedData.body;
+
     if (user.password) {
-      const { password } = req.body || {};
       if (!password) {
         return res.status(400).json({ message: "পাসওয়ার্ড দিন" });
       }
@@ -233,8 +233,8 @@ export const deleteUser = async (req, res) => {
         return res.status(400).json({ message: "পাসওয়ার্ড ভুল হয়েছে" });
       }
     } else {
-      const { confirmText } = req.body || {};
-      if (!confirmText || confirmText.trim() !== user.username) {
+      // confirmText schema-তে আগেই trim হয়েছে
+      if (!confirmText || confirmText !== user.username) {
         return res
           .status(400)
           .json({ message: "নিশ্চিত করতে আপনার username সঠিকভাবে লিখুন" });
@@ -268,61 +268,17 @@ export const deleteUser = async (req, res) => {
 
     res.status(200).json({ message: "Account deleted successfully" });
   } catch (err) {
-    res.status(500).json({ message: "Cannot delete user", error: err.message });
-  }
-};
-
-// ===================== SUGGESTED USERS =====================
-export const getSuggestedUsers = async (req, res) => {
-  try {
-    const loggedUserId = req.user?.id;
-
-    if (!loggedUserId) {
-      return res.status(401).json({ message: "Login required" });
-    }
-
-    const followingList = await Follow.find({
-      followerId: loggedUserId,
-    }).select("followingId");
-
-    const excludeIds = followingList.map((item) => item.followingId.toString());
-    excludeIds.push(loggedUserId.toString());
-
-    // block করা / আমাকে block করা / ডিলিট হওয়া user সাজেশন থেকে বাদ
-    const blockedIds = await getBlockedUserIds(loggedUserId);
-    blockedIds.forEach((id) => excludeIds.push(id.toString()));
-
-    const suggestions = await User.find({
-      _id: { $nin: excludeIds },
-      accountStatus: {
-        $nin: ["deleted", "banned", "deactivated", "suspended"],
-      },
-    })
-      .select("-password")
-      .limit(20);
-
-    res.status(200).json({
-      count: suggestions.length,
-      users: suggestions,
-    });
-  } catch (err) {
-    res.status(500).json({
-      message: "Server error while loading suggestions",
-      error: err.message,
-    });
+    return serverError(res, "deleteUser", err, "Cannot delete user");
   }
 };
 
 // POST /api/users/push-token
 export const savePushToken = async (req, res) => {
   try {
-    const { pushToken } = req.body;
+    // Expo token-এর format schema (pushTokenSchema) আগেই যাচাই করেছে
+    const { pushToken } = req.validatedData.body;
 
-    if (!pushToken || !Expo.isExpoPushToken(pushToken)) {
-      return res.status(400).json({ message: "Invalid push token" });
-    }
-
-    // ei token onno kono user-er kache thakle sorao (account switch case)
+    // এই token অন্য কোনো user-এর কাছে থাকলে সরাও (account switch case)
     await User.updateMany(
       { pushToken, _id: { $ne: req.user.id } },
       { $unset: { pushToken: 1 } },
@@ -331,8 +287,8 @@ export const savePushToken = async (req, res) => {
     await User.findByIdAndUpdate(req.user.id, { pushToken });
 
     return res.status(200).json({ message: "Push token saved" });
-  } catch (error) {
-    return res.status(500).json({ message: error.message });
+  } catch (err) {
+    return serverError(res, "savePushToken", err);
   }
 };
 
@@ -341,18 +297,15 @@ export const removePushToken = async (req, res) => {
   try {
     await User.findByIdAndUpdate(req.user.id, { $unset: { pushToken: 1 } });
     return res.status(200).json({ message: "Push token removed" });
-  } catch (error) {
-    return res.status(500).json({ message: error.message });
+  } catch (err) {
+    return serverError(res, "removePushToken", err);
   }
 };
 
 // POST /api/users/accept-terms
 export const acceptTerms = async (req, res) => {
   try {
-    if (req.body?.agreed !== true) {
-      return res.status(400).json({ message: "সম্মতি প্রয়োজন" });
-    }
-
+    // agreed === true কিনা, তা acceptTermsSchema আগেই যাচাই করেছে
     await User.findByIdAndUpdate(req.user.id, {
       $set: {
         terms: {
@@ -364,7 +317,7 @@ export const acceptTerms = async (req, res) => {
     });
 
     return res.status(200).json({ message: "Terms accepted" });
-  } catch (error) {
-    return res.status(500).json({ message: error.message });
+  } catch (err) {
+    return serverError(res, "acceptTerms", err);
   }
 };

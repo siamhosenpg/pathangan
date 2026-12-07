@@ -1,32 +1,38 @@
-import User from "../../models/usermodel.js";
 import mongoose from "mongoose";
+import User from "../../models/usermodel.js";
+import { getBlockedUserIds } from "../../helpers/blockHelper.js";
+import { PUBLIC_USER_PROJECTION } from "../../helpers/serializer/userSerializer.js";
 
 export const getPeople = async (req, res) => {
   try {
-    const loggedUserId = req.user.id;
+    const loggedUserId = req.user?.id;
 
     if (!loggedUserId) {
       return res.status(401).json({ message: "Login required" });
     }
 
+    // getPeopleSchema আগেই যাচাই করেছে: cursor = সঠিক ObjectId (না থাকতেও পারে), limit 1–50 (ডিফল্ট 10)
+    const { cursor, limit } = req.validatedData.query;
+
     const loggedUserObjectId = new mongoose.Types.ObjectId(loggedUserId);
-    const limit = Math.min(Number(req.query.limit) || 10, 50);
-    const cursor = req.query.cursor;
+
+    // block করা / আমাকে block করা user suggestion থেকে বাদ
+    const blockedIds = await getBlockedUserIds(loggedUserId);
+    const blockedObjectIds = blockedIds.map(
+      (id) => new mongoose.Types.ObjectId(id.toString()),
+    );
 
     const matchStage = {
-      _id: { $ne: loggedUserObjectId },
+      _id: {
+        $ne: loggedUserObjectId,
+        ...(blockedObjectIds.length > 0 && { $nin: blockedObjectIds }),
+        ...(cursor && { $gt: new mongoose.Types.ObjectId(cursor) }),
+      },
       // deleted, banned, deactivated, suspended account people list এ আসবে না
       accountStatus: {
         $nin: ["deleted", "banned", "deactivated", "suspended"],
       },
     };
-
-    if (cursor) {
-      if (!mongoose.Types.ObjectId.isValid(cursor)) {
-        return res.status(400).json({ message: "Invalid cursor" });
-      }
-      matchStage._id.$gt = new mongoose.Types.ObjectId(cursor);
-    }
 
     const suggestions = await User.aggregate([
       { $match: matchStage },
@@ -57,7 +63,8 @@ export const getPeople = async (req, res) => {
       },
       // আগে থেকে follow করা account suggestion এ আসবে না
       { $match: { isFollowing: false } },
-      { $project: { password: 0, followInfo: 0 } },
+      // শুধু public field (আগে শুধু password বাদ যেত, বাকি সব বেরিয়ে যেত)
+      { $project: { ...PUBLIC_USER_PROJECTION, isFollowing: 1 } },
       { $limit: limit + 1 },
     ]);
 

@@ -6,6 +6,17 @@ import { maskUser } from "./userMask.js";
 
 const PREVIEW_ANSWERS_LIMIT = 2;
 
+// preview-তে পাঠানো হবে না এমন ভেতরের field
+const INTERNAL_FIELDS = [
+  "moderationHistory",
+  "reportCount",
+  "checkStatus",
+  "checkAttempts",
+  "checkRetryAt",
+  "deletedBy",
+  "deletedAt",
+];
+
 // blockedIds: viewer-এর সাথে block সম্পর্কিত user-দের ObjectId array
 // (ডিলিট ইউজারের ID থাকলেও এখানে বাদ দেওয়া হয়, কারণ তাদের answer থাকবে)
 export const attachAnswerPreviews = async (posts, blockedIds = []) => {
@@ -81,10 +92,10 @@ export const attachAnswerPreviews = async (posts, blockedIds = []) => {
     const previewAnswers = group
       ? group.answers.map((a) => {
           const author = answerUsersMap.get(a.userId?.toString());
-          // moderationHistory preview-এ পাঠানোর দরকার নেই
-          const { moderationHistory, ...rest } = a;
+          const safe = { ...a };
+          for (const field of INTERNAL_FIELDS) delete safe[field];
           return {
-            ...rest,
+            ...safe,
             // ডিলিট হলে বা একেবারে মুছে গেলে null → "ডিলিট হওয়া ইউজার"
             userId: author ? maskUser(author) : null,
           };

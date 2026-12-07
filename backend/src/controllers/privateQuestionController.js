@@ -5,7 +5,11 @@ import User from "../models/usermodel.js";
 import { getBlockedUserIds, getBlockRelation } from "../helpers/blockHelper.js";
 import { USER_SELECT, maskUser } from "../helpers/userMask.js";
 
-const MAX_QUESTION_LENGTH = 1000;
+// আসল error server log-এ থাকবে, client-এ শুধু সাধারণ বার্তা যাবে
+const serverError = (res, label, err) => {
+  console.error(`${label} error:`, err);
+  return res.status(500).json({ success: false, message: "Server error" });
+};
 
 // ===================== SEND PRIVATE QUESTION =====================
 export const sendPrivateQuestion = async (req, res) => {
@@ -14,25 +18,8 @@ export const sendPrivateQuestion = async (req, res) => {
       return res.status(401).json({ message: "Login required" });
     }
 
-    const { receiverId, questionText } = req.body;
-
-    if (!receiverId) {
-      return res.status(400).json({ message: "receiverId is required" });
-    }
-
-    if (!mongoose.Types.ObjectId.isValid(receiverId)) {
-      return res.status(400).json({ message: "Invalid receiverId" });
-    }
-
-    if (!questionText?.trim()) {
-      return res.status(400).json({ message: "questionText is required" });
-    }
-
-    if (questionText.trim().length > MAX_QUESTION_LENGTH) {
-      return res.status(400).json({
-        message: `Question cannot exceed ${MAX_QUESTION_LENGTH} characters`,
-      });
-    }
+    // receiverId (ObjectId) ও questionText (trim, 1–1000) আগেই যাচাই হয়েছে
+    const { receiverId, questionText } = req.validatedData.body;
 
     if (req.user.id.toString() === receiverId.toString()) {
       return res.status(400).json({ message: "You cannot question yourself" });
@@ -62,12 +49,12 @@ export const sendPrivateQuestion = async (req, res) => {
     const newQuestion = await PrivateQuestion.create({
       senderId: req.user.id,
       receiverId,
-      questionText: questionText.trim(),
+      questionText,
     });
 
     res.status(201).json({ success: true, question: newQuestion });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    return serverError(res, "sendPrivateQuestion", err);
   }
 };
 
@@ -78,9 +65,8 @@ export const getInbox = async (req, res) => {
       return res.status(401).json({ message: "Login required" });
     }
 
-    const limit = parseInt(req.query.limit) || 10;
-    const cursor = req.query.cursor ? new Date(req.query.cursor) : null;
-    const status = req.query.status || null;
+    // limit 1–50, cursor = সঠিক Date, status = pending/answered/ignored (না-ও থাকতে পারে)
+    const { limit, cursor, status } = req.validatedData.query;
 
     const blockedIds = await getBlockedUserIds(req.user.id);
 
@@ -107,7 +93,7 @@ export const getInbox = async (req, res) => {
       nextCursor: hasMore ? questions[questions.length - 1].createdAt : null,
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    return serverError(res, "getInbox", err);
   }
 };
 
@@ -118,8 +104,7 @@ export const getSentQuestions = async (req, res) => {
       return res.status(401).json({ message: "Login required" });
     }
 
-    const limit = parseInt(req.query.limit) || 10;
-    const cursor = req.query.cursor ? new Date(req.query.cursor) : null;
+    const { limit, cursor } = req.validatedData.query;
 
     const blockedIds = await getBlockedUserIds(req.user.id);
 
@@ -145,7 +130,7 @@ export const getSentQuestions = async (req, res) => {
       nextCursor: hasMore ? questions[questions.length - 1].createdAt : null,
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    return serverError(res, "getSentQuestions", err);
   }
 };
 
@@ -157,9 +142,8 @@ export const getPrivateQuestionPeople = async (req, res) => {
     const me = req.user?.id;
     if (!me) return res.status(401).json({ message: "Login required" });
 
-    const mode = req.query.mode === "sent" ? "sent" : "inbox";
-    const limit = Math.min(parseInt(req.query.limit) || 10, 30);
-    const cursor = req.query.cursor ? new Date(req.query.cursor) : null;
+    // mode = inbox/sent (ডিফল্ট inbox), limit 1–50, cursor = সঠিক Date
+    const { mode, limit, cursor } = req.validatedData.query;
 
     const meId = new mongoose.Types.ObjectId(me);
     const blockedIds = await getBlockedUserIds(me);
@@ -217,7 +201,7 @@ export const getPrivateQuestionPeople = async (req, res) => {
       nextCursor: hasMore ? people[people.length - 1].lastQuestionAt : null,
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    return serverError(res, "getPrivateQuestionPeople", err);
   }
 };
 
@@ -229,14 +213,8 @@ export const getQuestionsWithUser = async (req, res) => {
     const me = req.user?.id;
     if (!me) return res.status(401).json({ message: "Login required" });
 
-    const { userId: otherId } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(otherId)) {
-      return res.status(400).json({ message: "Invalid user id" });
-    }
-
-    const mode = req.query.mode === "sent" ? "sent" : "inbox";
-    const limit = Math.min(parseInt(req.query.limit) || 10, 30);
-    const cursor = req.query.cursor ? new Date(req.query.cursor) : null;
+    const { userId: otherId } = req.validatedData.params;
+    const { mode, limit, cursor } = req.validatedData.query;
 
     const otherUser = await User.findById(otherId).select(USER_SELECT).lean();
 
@@ -284,18 +262,14 @@ export const getQuestionsWithUser = async (req, res) => {
       nextCursor: hasMore ? questions[questions.length - 1].createdAt : null,
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    return serverError(res, "getQuestionsWithUser", err);
   }
 };
 
 // ===================== GET SINGLE QUESTION =====================
 export const getPrivateQuestionById = async (req, res) => {
   try {
-    const { id } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({ message: "Invalid question id" });
-    }
+    const { id } = req.validatedData.params;
 
     const raw = await PrivateQuestion.findOne({
       _id: id,
@@ -344,7 +318,7 @@ export const getPrivateQuestionById = async (req, res) => {
       },
     });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    return serverError(res, "getPrivateQuestionById", err);
   }
 };
 
@@ -354,20 +328,8 @@ export const editPrivateQuestion = async (req, res) => {
     const userId = req.user?.id;
     if (!userId) return res.status(401).json({ message: "Login required" });
 
-    const { id } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({ message: "Invalid question id" });
-    }
-
-    const text = req.body.questionText?.trim();
-    if (!text) {
-      return res.status(400).json({ message: "questionText is required" });
-    }
-    if (text.length > MAX_QUESTION_LENGTH) {
-      return res.status(400).json({
-        message: `Question cannot exceed ${MAX_QUESTION_LENGTH} characters`,
-      });
-    }
+    const { id } = req.validatedData.params;
+    const { questionText: text } = req.validatedData.body; // trim ও দৈর্ঘ্য যাচাই হয়েছে
 
     const question = await PrivateQuestion.findOne({
       _id: id,
@@ -400,7 +362,7 @@ export const editPrivateQuestion = async (req, res) => {
 
     res.status(200).json({ success: true, question });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    return serverError(res, "editPrivateQuestion", err);
   }
 };
 
@@ -408,17 +370,8 @@ export const editPrivateQuestion = async (req, res) => {
 // "answered" শুধু উত্তর দিলে নিজে থেকে হবে, হাতে সেট করা যাবে না
 export const updateQuestionStatus = async (req, res) => {
   try {
-    const { id } = req.params;
-    const { status } = req.body;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({ message: "Invalid question id" });
-    }
-
-    const allowed = ["ignored", "pending"];
-    if (!allowed.includes(status)) {
-      return res.status(400).json({ message: "Invalid status value" });
-    }
+    const { id } = req.validatedData.params;
+    const { status } = req.validatedData.body; // শুধু "ignored" বা "pending" আসবে
 
     const question = await PrivateQuestion.findOne({
       _id: id,
@@ -445,7 +398,7 @@ export const updateQuestionStatus = async (req, res) => {
 
     res.status(200).json({ success: true, question });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    return serverError(res, "updateQuestionStatus", err);
   }
 };
 
@@ -467,7 +420,7 @@ export const getUnreadCount = async (req, res) => {
 
     res.status(200).json({ success: true, unreadCount: count });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    return serverError(res, "getUnreadCount", err);
   }
 };
 
@@ -477,10 +430,7 @@ export const deletePrivateQuestion = async (req, res) => {
     const userId = req.user?.id;
     if (!userId) return res.status(401).json({ message: "Login required" });
 
-    const { id } = req.params;
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({ message: "Invalid question id" });
-    }
+    const { id } = req.validatedData.params;
 
     const question = await PrivateQuestion.findOne({
       _id: id,
@@ -510,6 +460,6 @@ export const deletePrivateQuestion = async (req, res) => {
 
     res.status(200).json({ success: true, message: "Question deleted" });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    return serverError(res, "deletePrivateQuestion", err);
   }
 };

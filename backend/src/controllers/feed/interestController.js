@@ -1,4 +1,3 @@
-import mongoose from "mongoose";
 import UserInterest from "../../models/feed/userInterestModel.js";
 import { FEED_CONFIG } from "../../helpers/feed/feedConfig.js";
 import {
@@ -54,9 +53,8 @@ export const getMyInterests = async (req, res) => {
 export const setMyInterests = async (req, res) => {
   try {
     const userId = req.user.id;
-    const input = Array.isArray(req.body?.categories)
-      ? req.body.categories
-      : [];
+    // setInterestsSchema আগেই যাচাই করেছে: categories = text-এর তালিকা
+    const { categories: input } = req.validatedData.body;
 
     const selected = [
       ...new Set(
@@ -124,11 +122,8 @@ export const resetMyInterests = async (req, res) => {
 // POST /feed/not-interested   body: { postId }
 export const markNotInterested = async (req, res) => {
   try {
-    const { postId } = req.body;
-
-    if (!postId || !mongoose.Types.ObjectId.isValid(postId)) {
-      return res.status(400).json({ message: "Valid postId is required" });
-    }
+    // notInterestedSchema আগেই যাচাই করেছে: postId = সঠিক ObjectId
+    const { postId } = req.validatedData.body;
 
     // post ৯০ দিন ফিডে আসবে না, আর ওই বিষয়ের নম্বর কমবে
     await trackInterest(req.user.id, postId, "not_interested");

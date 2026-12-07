@@ -5,18 +5,33 @@ import {
   getUserByUsername,
   updateUser,
   deleteUser,
-  getSuggestedUsers,
   savePushToken,
   removePushToken,
   acceptTerms,
 } from "../controllers/usercontrol.js";
 
 import { protect, optionalAuth } from "../middleware/auth.js";
+import { validate } from "../middleware/validate.js";
+import {
+  getUsersSchema,
+  getUserByUsernameSchema,
+  updateUserSchema,
+  deleteUserSchema,
+  pushTokenSchema,
+  acceptTermsSchema,
+} from "../validations/user.validation.js";
 
 const router = express.Router();
 
-router.get("/user", optionalAuth, getUsers);
-router.get("/user/:username", optionalAuth, getUserByUsername);
+router.get("/user", optionalAuth, validate(getUsersSchema), getUsers);
+router.get(
+  "/user/:username",
+  optionalAuth,
+  validate(getUserByUsernameSchema),
+  getUserByUsername,
+);
+
+// ক্রম গুরুত্বপূর্ণ: protect → multer (body parse) → validate → controller
 router.put(
   "/user/:userid",
   protect,
@@ -24,13 +39,14 @@ router.put(
     { name: "profileImage", maxCount: 1 },
     { name: "coverImage", maxCount: 1 },
   ]),
+  validate(updateUserSchema),
   updateUser,
-); // ✅ ইউজার তথ্য আপডেট করবে
-router.delete("/user/:userid", protect, deleteUser); // ✅ ইউজার ডিলিট করবে
-router.get("/suggested", protect, getSuggestedUsers); // ✅ ইউজার ডিলিট করবে
+);
 
-router.post("/push-token", protect, savePushToken);
+router.delete("/user/:userid", protect, validate(deleteUserSchema), deleteUser);
+
+router.post("/push-token", protect, validate(pushTokenSchema), savePushToken);
 router.delete("/push-token", protect, removePushToken);
-router.post("/accept-terms", protect, acceptTerms);
+router.post("/accept-terms", protect, validate(acceptTermsSchema), acceptTerms);
 
 export default router;

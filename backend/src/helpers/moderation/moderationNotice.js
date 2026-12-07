@@ -2,16 +2,29 @@ import { isAutoFlagged } from "./postModeration.js";
 
 const MESSAGES = {
   obscene:
-    "আপনার পোস্টের লেখায় অশালীন ভাষা পাওয়া গেছে, তাই এটি আপাতত অন্যদের কাছ থেকে লুকানো হয়েছে। লেখাটি সম্পাদনা করে ঠিক করলে পোস্টটি আবার দেখানো হবে।",
+    "Your post contains inappropriate language, so it has been temporarily hidden from others. Edit it to fix the issue and it will be shown again.",
   harmful:
-    "আপনার পোস্টের লেখায় ক্ষতিকর বিষয় পাওয়া গেছে, তাই এটি আপাতত অন্যদের কাছ থেকে লুকানো হয়েছে। লেখাটি সম্পাদনা করে ঠিক করলে পোস্টটি আবার দেখানো হবে।",
+    "Your post contains harmful content, so it has been temporarily hidden from others. Edit it to fix the issue and it will be shown again.",
   obscene_and_harmful:
-    "আপনার পোস্টের লেখায় অশালীন ভাষা ও ক্ষতিকর বিষয় পাওয়া গেছে, তাই এটি আপাতত অন্যদের কাছ থেকে লুকানো হয়েছে। লেখাটি সম্পাদনা করে ঠিক করলে পোস্টটি আবার দেখানো হবে।",
+    "Your post contains inappropriate language and harmful content, so it has been temporarily hidden from others. Edit it to fix the issue and it will be shown again.",
   flagged_default:
-    "আমাদের কমিউনিটি নীতিমালার কারণে আপনার পোস্টটি আপাতত অন্যদের কাছ থেকে লুকানো হয়েছে। লেখাটি সম্পাদনা করলে পোস্টটি আবার যাচাই করা হবে।",
+    "Your post has been temporarily hidden from others because of our community guidelines. If you edit it, it will be reviewed again.",
   reported:
-    "আপনার পোস্টটি কমিউনিটি নীতিমালা পর্যালোচনার জন্য সাময়িকভাবে লুকানো হয়েছে। পর্যালোচনা শেষ হলে আপনাকে জানানো হবে।",
+    "Your post has been temporarily hidden while we review it against our community guidelines. We will let you know when the review is finished.",
 };
+
+// ভেতরের (moderation / retry / delete) field, যেগুলো কোনো client-এর response-এ যাবে না
+const INTERNAL_FIELDS = [
+  "moderationHistory",
+  "reportCount",
+  "categorizationStatus",
+  "categorizationAttempts",
+  "categorizeRetryAt",
+  "autoHiddenAt",
+  "deletedBy",
+  "removedBy",
+  "removalReason",
+];
 
 // auto_hidden না হলে null ফেরত দেয়
 // lean object এবং mongoose document দুটোতেই কাজ করে
@@ -39,11 +52,12 @@ export function buildModerationNotice(post) {
   };
 }
 
-// মালিক হলে notice বসায়, আর সবার response থেকে moderationHistory সরিয়ে দেয়
+// মালিক হলে notice বসায়, আর সবার response থেকে ভেতরের field সরিয়ে দেয়
 // lean object ও mongoose document দুটোই নেয়, plain object ফেরত দেয়
 export function attachModerationNotice(post, isOwner) {
   const obj = post?.toObject ? post.toObject() : { ...post };
+  // notice বানাতে moderationHistory লাগে, তাই আগে বানিয়ে তারপর সরানো
   obj.moderationNotice = isOwner ? buildModerationNotice(obj) : null;
-  delete obj.moderationHistory;
+  for (const field of INTERNAL_FIELDS) delete obj[field];
   return obj;
 }

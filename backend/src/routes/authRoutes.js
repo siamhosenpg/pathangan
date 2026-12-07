@@ -7,11 +7,13 @@ import {
 } from "../controllers/authController.js";
 
 import { protect, optionalAuth } from "../middleware/auth.js";
+import { validate } from "../middleware/validate.js";
+import { registerSchema, loginSchema } from "../validations/auth.validation.js";
 
 const router = express.Router();
 
-router.post("/register", register);
-router.post("/login", login);
+router.post("/register", validate(registerSchema), register);
+router.post("/login", validate(loginSchema), login);
 router.get("/me", protect, getMe);
 router.post("/logout", optionalAuth, logout);
 

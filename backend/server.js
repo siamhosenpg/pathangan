@@ -1,17 +1,14 @@
+import "dotenv/config"; // সবার আগে থাকতে হবে, যাতে বাকি ফাইল .env-এর মান পায়
 import express from "express";
 import cors from "cors";
-import dotenv from "dotenv";
-import path from "path";
-import { fileURLToPath } from "url";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import { connectDB } from "./src/config/db.js";
 import { startAccountPurgeJob } from "./src/jobs/purgeDeletedAccounts.js";
+import { ALLOWED_ORIGINS } from "./src/config/allowedOrigins.js";
 
 import passport from "./src/config/passport.js";
-
-// dfadfadf
 
 // রুট ইম্পোর্ট
 
@@ -46,16 +43,15 @@ import chapterRatingRoutes from "./src/routes/rating/chapterRatingRoutes.js";
 import feedRoutes from "./src/routes/feed/feedRoutes.js";
 import { startCategorizationRetryJob } from "./src/jobs/retryCategorization.js";
 
-dotenv.config();
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
 const app = express();
 const port = process.env.PORT || 5000;
 
 // ── ১. প্রক্সি ট্রাস্ট (Render/Vercel এর জন্য দরকার) ──
 app.set("trust proxy", 1);
+
+// query string-এ ?a[$ne]=x এর মতো nested object বানানো বন্ধ।
+// এতে যেসব route-এ Zod বসেনি সেখানেও query দিয়ে MongoDB operator ঢোকানো যাবে না
+app.set("query parser", "simple");
 
 // ── ২. সিকিউরিটি হেডার ──
 app.use(
@@ -68,16 +64,12 @@ app.use(
 app.use(
   cors({
     origin: function (origin, callback) {
-      const allowedOrigins = [
-        "http://localhost:3000",
-        "http://localhost:8081",
-        "https://pathangan.vercel.app",
-      ];
-      if (!origin || allowedOrigins.includes(origin)) {
-        callback(null, true);
-      } else {
-        callback(new Error("Not allowed by CORS"));
+      if (!origin || ALLOWED_ORIGINS.includes(origin)) {
+        return callback(null, true);
       }
+      const err = new Error("Not allowed by CORS");
+      err.status = 403;
+      callback(err);
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
@@ -92,7 +84,7 @@ app.use(cookieParser());
 
 // ── ৫. রেট লিমিটার ──
 
-// সাধারণ সব রুটের জন্য — ১৫ মিনিটে ২০০ রিকোয়েস্ট
+// সাধারণ সব রুটের জন্য — ১৫ মিনিটে ১৫০০ রিকোয়েস্ট (dev এ ১০০০০)
 const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: process.env.NODE_ENV === "production" ? 1500 : 10000,
@@ -112,6 +104,15 @@ const authLimiter = rateLimit({
   message: { message: "Too many login attempts, try again later." },
 });
 
+// Search খরচবহুল (ইনডেক্স ছাড়া regex খোঁজা), তাই আলাদা ও কড়া সীমা
+const searchLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: process.env.NODE_ENV === "production" ? 60 : 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many searches, please slow down." },
+});
+
 app.use(passport.initialize());
 // সব রুটে generalLimiter গ্লোবালি লাগানো
 app.use(generalLimiter);
@@ -122,6 +123,8 @@ app.use(generalLimiter);
 // authLimiter আগে রেজিস্টার করতে হবে authRoutes এর আগে
 app.use("/auth/login", authLimiter);
 app.use("/auth/register", authLimiter);
+app.use("/googleauth/google/mobile", authLimiter); // নতুন
+app.use("/search", searchLimiter); // নতুন
 app.use("/feed", feedRoutes);
 // auth এর বাকি সব রুট স্বাভাবিকভাবে
 app.use("/googleauth", googleAuthRoutes);
@@ -163,14 +166,6 @@ app.get("/maybe", optionalAuth, (req, res) => {
   return res.json({ message: "Hello guest" });
 });
 
-// এনভায়রনমেন্ট চেক
-app.get("/test-env", (req, res) => {
-  res.json({
-    NODE_ENV: process.env.NODE_ENV,
-    isProduction: process.env.NODE_ENV === "production",
-  });
-});
-
 // ── ৮. ৪০৪ হ্যান্ডলার — সব রুটের একদম শেষে থাকবে ──
 app.use((req, res) => {
   res.status(404).json({
@@ -180,15 +175,40 @@ app.use((req, res) => {
 });
 
 // ── ৯. গ্লোবাল এরর হ্যান্ডলার ──
+// ক্লায়েন্টের ভুল (4xx) হলে বার্তা দেখানো হবে, সার্ভারের ভুল (5xx) হলে production-এ
+// শুধু সাধারণ বার্তা যাবে। আসল error server log-এ থাকবে
 app.use((err, req, res, next) => {
-  console.error("Server Error:", err.stack);
-  res.status(err.status || 500).json({
+  if (res.headersSent) return next(err);
+
+  // খারাপ JSON / বেশি বড় body
+  if (err.type === "entity.parse.failed") {
+    return res
+      .status(400)
+      .json({ success: false, message: "Invalid JSON body" });
+  }
+  if (err.type === "entity.too.large") {
+    return res
+      .status(413)
+      .json({ success: false, message: "Request body is too large" });
+  }
+
+  // multer: ফাইল বেশি বড় / বেশি সংখ্যক / অচেনা field (বার্তা নিরাপদ)
+  const status =
+    err.name === "MulterError" ? 400 : err.status || err.statusCode || 500;
+  const isClientError = status >= 400 && status < 500;
+
+  if (!isClientError) console.error("Server Error:", err.stack);
+
+  res.status(status).json({
     success: false,
-    message: err.message || "Internal Server Error",
+    message:
+      isClientError || process.env.NODE_ENV !== "production"
+        ? err.message
+        : "Internal Server Error",
   });
 });
 
-// ── ৯. DB কানেক্ট করে সার্ভার চালু ──
+// ── ১০. DB কানেক্ট করে সার্ভার চালু ──
 (async () => {
   await connectDB();
   startAccountPurgeJob();

@@ -3,6 +3,8 @@ import User from "../models/usermodel.js";
 import { generateToken } from "../utils/generateToken.js";
 import { TERMS_VERSION, hasAcceptedLatestTerms } from "../config/terms.js";
 import { getAccountBlockMessage } from "../utils/accountMessages.js";
+import { ACTIVE_ACCOUNT_STATUSES } from "../middleware/auth.js";
+import { OWNER_USER_SELECT } from "../helpers/serializer/userSerializer.js";
 
 const getCookieOptions = () => ({
   httpOnly: true,
@@ -12,55 +14,67 @@ const getCookieOptions = () => ({
   path: "/",
 });
 
+// ইমেইল না থাকলে / Google-only account হলেও login-এ একটা bcrypt তুলনা চলে,
+// যাতে response-এর সময় দেখে ইমেইল আছে কিনা বোঝা না যায়
+const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 10);
+
+// একটা username: নামের অংশ + র‍্যান্ডম সংখ্যা, অন্য কারো সাথে না মিললে
+const generateUniqueUsername = async (name) => {
+  const baseUsername = name.toLowerCase().split(/\s+/).join("");
+
+  while (true) {
+    const number = Math.floor(10 + Math.random() * 9990);
+    const username = `${baseUsername}${number}`;
+    if (!(await User.exists({ username }))) return username;
+  }
+};
+
+const MAX_CREATE_ATTEMPTS = 3;
+
+// ===================== REGISTER =====================
 export async function register(req, res) {
   try {
-    const { name, email, password, termsAccepted } = req.body;
+    // registerSchema আগেই যাচাই করেছে:
+    // name (trim), email (trim + lowercase), password (শক্তিশালী rule), termsAccepted === true
+    const { name, email, password } = req.validatedData.body;
 
-    if (!name || !email || !password) {
-      return res
-        .status(400)
-        .json({ message: "Name, email and password are required" });
-    }
-
-    // ✅ শর্তে সম্মতি না দিলে account-ই খোলা যাবে না
-    if (termsAccepted !== true) {
-      return res
-        .status(400)
-        .json({ message: "অ্যাকাউন্ট খুলতে শর্তাবলীতে সম্মত হতে হবে" });
-    }
-
-    const emailLower = email.toLowerCase();
-
-    const existing = await User.findOne({ email: emailLower });
+    const existing = await User.findOne({ email });
     if (existing) {
       return res.status(409).json({ message: "Email already in use" });
-    }
-
-    const baseUsername = name.toLowerCase().trim().split(/\s+/).join("");
-    let username = "";
-    let isUnique = false;
-
-    while (!isUnique) {
-      const number = Math.floor(10 + Math.random() * 9990);
-      username = `${baseUsername}${number}`;
-      const taken = await User.findOne({ username });
-      if (!taken) isUnique = true;
     }
 
     const salt = await bcrypt.genSalt(10);
     const hashed = await bcrypt.hash(password, salt);
 
-    const user = await User.create({
-      username,
-      name,
-      email: emailLower,
-      password: hashed,
-      terms: {
-        accepted: true,
-        acceptedAt: new Date(),
-        version: TERMS_VERSION,
-      },
-    });
+    let user = null;
+
+    for (let attempt = 1; attempt <= MAX_CREATE_ATTEMPTS && !user; attempt++) {
+      const username = await generateUniqueUsername(name);
+
+      try {
+        user = await User.create({
+          username,
+          name,
+          email,
+          password: hashed,
+          terms: {
+            accepted: true,
+            acceptedAt: new Date(),
+            version: TERMS_VERSION,
+          },
+        });
+      } catch (err) {
+        if (err.code !== 11000) throw err;
+
+        // একই ইমেইলে একসাথে দুটো request এলে unique index দ্বিতীয়টা ঠেকায়
+        if (err.keyPattern?.email) {
+          return res.status(409).json({ message: "Email already in use" });
+        }
+
+        // username বা userid হঠাৎ মিলে গেছে (খুব বিরল): নতুন করে চেষ্টা
+        if (attempt === MAX_CREATE_ATTEMPTS) throw err;
+      }
+    }
 
     const token = generateToken({
       id: user._id,
@@ -93,32 +107,25 @@ export async function register(req, res) {
 // ===================== LOGIN =====================
 export async function login(req, res) {
   try {
-    let { email, password } = req.body;
-
-    if (!email || !password) {
-      return res.status(400).json({ message: "Email and password required" });
-    }
-
-    email = email.toLowerCase();
+    // loginSchema আগেই যাচাই করেছে: email (trim + lowercase), password খালি নয়
+    const { email, password } = req.validatedData.body;
 
     const user = await User.findOne({ email }).select("+password");
-    if (!user) {
-      return res.status(401).json({ message: "Invalid credentials" });
-    }
 
-    // শুধু Google দিয়ে খোলা account এ password থাকে না
-    if (!user.password) {
-      return res.status(401).json({ message: "Invalid credentials" });
-    }
+    // user না থাকলে বা শুধু Google দিয়ে খোলা account হলে (password থাকে না)
+    // dummy hash-এর সাথে তুলনা হয়, তাই তিন ক্ষেত্রেই সময় প্রায় এক
+    const isMatch = await bcrypt.compare(
+      password,
+      user?.password || DUMMY_HASH,
+    );
 
-    const isMatch = await bcrypt.compare(password, user.password);
-    if (!isMatch) {
+    if (!user || !user.password || !isMatch) {
       return res.status(401).json({ message: "Invalid credentials" });
     }
 
     // deleted / suspended / banned হলে login block
     // (পাসওয়ার্ড মিললে তবেই বার্তা দেখানো হয়, তাই অন্যের account এর অবস্থা জানা যাবে না)
-    if (!["active", "warned"].includes(user.accountStatus)) {
+    if (!ACTIVE_ACCOUNT_STATUSES.includes(user.accountStatus)) {
       return res.status(403).json({ message: getAccountBlockMessage(user) });
     }
 
@@ -154,10 +161,11 @@ export async function login(req, res) {
 // ===================== GET CURRENT USER =====================
 export async function getMe(req, res) {
   try {
+    // শুধু মালিকের জন্য অনুমোদিত field (pushToken, googleId, moderationHistory, security ইত্যাদি নয়)
     const user = await User.findOne({
       _id: req.user.id,
       accountStatus: { $nin: ["deleted"] },
-    }).select("-password");
+    }).select(OWNER_USER_SELECT);
 
     if (!user) return res.status(404).json({ message: "User not found" });
 

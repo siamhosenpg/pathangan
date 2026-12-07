@@ -5,11 +5,32 @@ import {
   getQuestionById,
 } from "../../controllers/post/questionPostController.js";
 import { optionalProtect } from "../../middleware/optionalProtect.js";
+import { validate } from "../../middleware/validate.js";
+import {
+  getAllQuestionsSchema,
+  getQuestionsByUserIdSchema,
+  getQuestionByIdSchema,
+} from "../../validations/questionPost.validation.js";
 
 const router = express.Router();
 
-router.get("/", optionalProtect, getAllQuestions);
-router.get("/user/:userid", optionalProtect, getQuestionsByUserId);
-router.get("/:id", optionalProtect, getQuestionById);
+router.get(
+  "/",
+  optionalProtect,
+  validate(getAllQuestionsSchema),
+  getAllQuestions,
+);
+router.get(
+  "/user/:userid",
+  optionalProtect,
+  validate(getQuestionsByUserIdSchema),
+  getQuestionsByUserId,
+);
+router.get(
+  "/:id",
+  optionalProtect,
+  validate(getQuestionByIdSchema),
+  getQuestionById,
+);
 
 export default router;

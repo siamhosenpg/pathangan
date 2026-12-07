@@ -10,15 +10,15 @@ import {
 // ===================== মালিকের জন্য বার্তা =====================
 const MESSAGES = {
   obscene:
-    "আপনার উত্তরের লেখায় অশালীন ভাষা পাওয়া গেছে, তাই এটি আপাতত অন্যদের কাছ থেকে লুকানো হয়েছে। লেখাটি সম্পাদনা করে ঠিক করলে উত্তরটি আবার দেখানো হবে।",
+    "Your answer contains inappropriate language, so it has been temporarily hidden from others. Edit it to fix the issue and it will be shown again.",
   harmful:
-    "আপনার উত্তরের লেখায় ক্ষতিকর বিষয় পাওয়া গেছে, তাই এটি আপাতত অন্যদের কাছ থেকে লুকানো হয়েছে। লেখাটি সম্পাদনা করে ঠিক করলে উত্তরটি আবার দেখানো হবে।",
+    "Your answer contains harmful content, so it has been temporarily hidden from others. Edit it to fix the issue and it will be shown again.",
   obscene_and_harmful:
-    "আপনার উত্তরের লেখায় অশালীন ভাষা ও ক্ষতিকর বিষয় পাওয়া গেছে, তাই এটি আপাতত অন্যদের কাছ থেকে লুকানো হয়েছে। লেখাটি সম্পাদনা করে ঠিক করলে উত্তরটি আবার দেখানো হবে।",
+    "Your answer contains inappropriate language and harmful content, so it has been temporarily hidden from others. Edit it to fix the issue and it will be shown again.",
   flagged_default:
-    "আমাদের কমিউনিটি নীতিমালার কারণে আপনার উত্তরটি আপাতত অন্যদের কাছ থেকে লুকানো হয়েছে। লেখাটি সম্পাদনা করলে উত্তরটি আবার যাচাই করা হবে।",
+    "Your answer has been temporarily hidden from others because of our community guidelines. If you edit it, it will be reviewed again.",
   reported:
-    "আপনার উত্তরটি কমিউনিটি নীতিমালা পর্যালোচনার জন্য সাময়িকভাবে লুকানো হয়েছে। পর্যালোচনা শেষ হলে আপনাকে জানানো হবে।",
+    "Your answer has been temporarily hidden while we review it against our community guidelines. We will let you know when the review is finished.",
 };
 
 // auto_hidden না হলে null
@@ -46,12 +46,24 @@ export function buildAnswerNotice(answer) {
   };
 }
 
+// ভেতরের (moderation / retry / delete) field, যেগুলো কোনো client-এর response-এ যাবে না
+const INTERNAL_FIELDS = [
+  "moderationHistory",
+  "reportCount",
+  "checkStatus",
+  "checkAttempts",
+  "checkRetryAt",
+  "deletedBy",
+  "deletedAt",
+];
+
 // document বা lean object দুটোই নেয়, plain object ফেরত দেয়:
-// মালিক হলে moderationNotice বসায়, আর সবার response থেকে moderationHistory সরায়
+// মালিক হলে moderationNotice বসায়, আর সবার response থেকে ভেতরের field সরায়
 export function withAnswerNotice(answer, isOwner) {
   const obj = answer?.toObject ? answer.toObject() : { ...answer };
+  // notice বানাতে moderationHistory লাগে, তাই আগে বানিয়ে তারপর সরানো
   obj.moderationNotice = isOwner ? buildAnswerNotice(obj) : null;
-  delete obj.moderationHistory;
+  for (const field of INTERNAL_FIELDS) delete obj[field];
   return obj;
 }
 

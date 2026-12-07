@@ -1,4 +1,3 @@
-import mongoose from "mongoose";
 import Post from "../models/postmodel.js";
 import Reaction from "../models/reactionModel.js";
 import { uploadMedia } from "../utils/uploadToCloudinary.js";
@@ -21,24 +20,6 @@ import {
 } from "../helpers/moderation/postModeration.js";
 
 // ===================== ছোট helper =====================
-const ALLOWED_PRIVACY = ["public", "private"];
-
-const cleanPrivacy = (p) => (ALLOWED_PRIVACY.includes(p) ? p : "public");
-
-const str = (v) => (typeof v === "string" ? v.trim() : "");
-
-const cleanList = (value) => {
-  const arr = Array.isArray(value)
-    ? value
-    : typeof value === "string" && value.trim()
-      ? [value]
-      : [];
-  return arr
-    .filter((t) => typeof t === "string")
-    .map((t) => t.trim())
-    .filter(Boolean)
-    .slice(0, 20);
-};
 
 // একসাথে সর্বোচ্চ `limit` টা কাজ চালায়, ফলাফলের ক্রম ঠিক রাখে
 const runWithLimit = async (items, limit, worker) => {
@@ -95,11 +76,8 @@ const moderationResponse = (local) => ({
 // ===================== GET SINGLE POST BY MONGODB _ID =====================
 export const getPostById = async (req, res) => {
   try {
-    const { id } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({ message: "Invalid post id" });
-    }
+    // id-র format (ObjectId) validate middleware আগেই যাচাই করেছে
+    const { id } = req.validatedData.params;
 
     const post = await Post.findOne({
       _id: id,
@@ -169,14 +147,19 @@ export const createPost = async (req, res) => {
       return res.status(401).json({ message: "Login required" });
     }
 
-    const { text, title, privacy, location, tags, mentions } = req.body;
+    // createPostSchema আগেই যাচাই + trim করেছে; privacy না দিলে "public"
+    const {
+      text = "",
+      title = "",
+      location = "",
+      tags = [],
+      mentions = [],
+      privacy,
+    } = req.validatedData.body;
     const files = req.files || [];
 
-    // ── নিয়ম যাচাই: ফাইল আপলোডের আগে, যাতে বৃথা আপলোড না হয় ──
-    const validationError = validateNormalPost({
-      title: str(title),
-      text: str(text),
-    });
+    // ── নিয়ম যাচাই (প্রকল্পের নিজস্ব নিয়ম): ফাইল আপলোডের আগে, যাতে বৃথা আপলোড না হয় ──
+    const validationError = validateNormalPost({ title, text });
     if (validationError) {
       return res.status(400).json({ success: false, message: validationError });
     }
@@ -238,13 +221,13 @@ export const createPost = async (req, res) => {
     }
 
     const content = {
-      title: str(title),
-      text: str(text),
+      title,
+      text,
       media: mediaUrls,
       type: contentType,
-      location: str(location),
-      tags: cleanList(tags),
-      mentions: cleanList(mentions),
+      location,
+      tags,
+      mentions,
       videoMeta,
     };
 
@@ -260,7 +243,7 @@ export const createPost = async (req, res) => {
       postType: "post",
       content,
       ...fields,
-      privacy: cleanPrivacy(privacy),
+      privacy,
     });
 
     await newPost.populate(
@@ -280,6 +263,7 @@ export const createPost = async (req, res) => {
     res.status(400).json({ success: false, message: error.message });
   }
 };
+
 // ===================== CREATE QUESTION POST =====================
 export const createQuestionPost = async (req, res) => {
   try {
@@ -287,24 +271,16 @@ export const createQuestionPost = async (req, res) => {
       return res.status(401).json({ message: "Login required" });
     }
 
-    const { questionText, tags, privacy } = req.body;
+    // createQuestionSchema আগেই যাচাই + trim করেছে
+    const { questionText, tags = [], privacy } = req.validatedData.body;
 
-    // ── নিয়ম যাচাই: খালি থাকলে এবং ৫০ অক্ষরের কম হলে ──
+    // ── নিয়ম যাচাই (প্রকল্পের নিজস্ব নিয়ম): খালি থাকলে এবং ৫০ অক্ষরের কম হলে ──
     const questionError = validateQuestion(questionText);
     if (questionError) {
       return res.status(400).json({ message: questionError });
     }
 
-    if (req.files?.length > 0) {
-      return res.status(400).json({
-        message: "Media upload is not allowed for question post",
-      });
-    }
-
-    const question = {
-      questionText: str(questionText),
-      tags: cleanList(tags),
-    };
+    const question = { questionText, tags };
 
     const { local, shouldCategorize, fields } = buildModerationFields({
       postType: "question",
@@ -316,7 +292,7 @@ export const createQuestionPost = async (req, res) => {
       postType: "question",
       question,
       ...fields,
-      privacy: cleanPrivacy(privacy),
+      privacy,
     });
 
     await newPost.populate(
@@ -343,21 +319,15 @@ export const createCoursePost = async (req, res) => {
       return res.status(401).json({ message: "Login required" });
     }
 
-    const { title, description, price, tags, privacy } = req.body;
+    // createCourseSchema আগেই যাচাই করেছে: title আবশ্যক, price সংখ্যা ও >= 0
+    const {
+      title,
+      description = "",
+      price = 0,
+      tags = [],
+      privacy,
+    } = req.validatedData.body;
     const files = req.files || [];
-
-    if (!str(title)) {
-      return res.status(400).json({ message: "Course title is required" });
-    }
-
-    const priceNumber = Number(price);
-    if (
-      price !== undefined &&
-      price !== "" &&
-      (!Number.isFinite(priceNumber) || priceNumber < 0)
-    ) {
-      return res.status(400).json({ message: "Invalid price" });
-    }
 
     let courseMedia = [];
 
@@ -396,11 +366,11 @@ export const createCoursePost = async (req, res) => {
     }
 
     const course = {
-      title: str(title),
-      description: str(description),
+      title,
+      description,
       media: courseMedia,
-      price: Number.isFinite(priceNumber) ? priceNumber : 0,
-      tags: cleanList(tags),
+      price,
+      tags,
     };
 
     const { local, shouldCategorize, fields } = buildModerationFields({
@@ -413,7 +383,7 @@ export const createCoursePost = async (req, res) => {
       postType: "course",
       course,
       ...fields,
-      privacy: cleanPrivacy(privacy),
+      privacy,
     });
 
     await newPost.populate(
@@ -436,12 +406,12 @@ export const createCoursePost = async (req, res) => {
 // ===================== UPDATE POST =====================
 export const updatePost = async (req, res) => {
   try {
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-      return res.status(400).json({ message: "Invalid post id" });
-    }
+    const { id } = req.validatedData.params;
+    // শুধু অনুমোদিত field-ই এখানে আসবে (media, type ইত্যাদি বদলানো যাবে না)
+    const { content, question, course, privacy } = req.validatedData.body;
 
     const post = await Post.findOne({
-      _id: req.params.id,
+      _id: id,
       moderationStatus: { $nin: ["deleted", "removed"] },
     });
 
@@ -457,53 +427,38 @@ export const updatePost = async (req, res) => {
     const oldText = getTextForAnalysis(post);
     const oldLocal = getLocalCheckText(post);
 
-    // ── শুধু অনুমোদিত field বদলানো যাবে (media, type, price ইত্যাদি নয়) ──
-    if (post.postType === "post" && req.body.content) {
-      const c = req.body.content;
-      if (typeof c.title === "string") post.content.title = c.title;
-      if (typeof c.text === "string") post.content.text = c.text;
-      if (typeof c.location === "string") post.content.location = c.location;
-      if (c.tags !== undefined) post.content.tags = cleanList(c.tags);
-      if (c.mentions !== undefined)
-        post.content.mentions = cleanList(c.mentions);
+    // ── পাঠানো field গুলোই শুধু বসানো হবে ──
+    if (post.postType === "post" && content) {
+      if (content.title !== undefined) post.content.title = content.title;
+      if (content.text !== undefined) post.content.text = content.text;
+      if (content.location !== undefined) {
+        post.content.location = content.location;
+      }
+      if (content.tags !== undefined) post.content.tags = content.tags;
+      if (content.mentions !== undefined) {
+        post.content.mentions = content.mentions;
+      }
     }
 
-    if (post.postType === "question" && req.body.question) {
-      const q = req.body.question;
-      if (q.questionText !== undefined) {
-        post.question.questionText = q.questionText;
+    if (post.postType === "question" && question) {
+      if (question.questionText !== undefined) {
+        post.question.questionText = question.questionText;
       }
-      if (q.tags !== undefined) post.question.tags = cleanList(q.tags);
+      if (question.tags !== undefined) post.question.tags = question.tags;
     }
 
-    if (post.postType === "course" && req.body.course) {
-      const c = req.body.course;
-      if (c.title !== undefined) {
-        if (!str(c.title)) {
-          return res.status(400).json({ message: "Course title is required" });
-        }
-        post.course.title = c.title;
+    if (post.postType === "course" && course) {
+      if (course.title !== undefined) post.course.title = course.title;
+      if (course.description !== undefined) {
+        post.course.description = course.description;
       }
-      if (typeof c.description === "string")
-        post.course.description = c.description;
-      if (c.price !== undefined) {
-        const p = Number(c.price);
-        if (!Number.isFinite(p) || p < 0) {
-          return res.status(400).json({ message: "Invalid price" });
-        }
-        post.course.price = p;
-      }
-      if (c.tags !== undefined) post.course.tags = cleanList(c.tags);
+      if (course.price !== undefined) post.course.price = course.price;
+      if (course.tags !== undefined) post.course.tags = course.tags;
     }
 
-    if (req.body.privacy !== undefined) {
-      if (!ALLOWED_PRIVACY.includes(req.body.privacy)) {
-        return res.status(400).json({ message: "Invalid privacy value" });
-      }
-      post.privacy = req.body.privacy;
-    }
+    if (privacy !== undefined) post.privacy = privacy;
 
-    // ── নিয়ম যাচাই (edit-এর পরের অবস্থা দেখে) ──
+    // ── নিয়ম যাচাই (প্রকল্পের নিজস্ব নিয়ম, edit-এর পরের অবস্থা দেখে) ──
     if (post.postType === "post") {
       const editError = validateNormalPost({
         title: post.content?.title ?? "",
@@ -613,17 +568,14 @@ export const updatePost = async (req, res) => {
 // ===================== SOFT DELETE POST =====================
 export const deletePost = async (req, res) => {
   try {
+    const { id } = req.validatedData.params;
     const userId = req.user?.id;
     const userRole = req.user?.role;
 
     if (!userId) return res.status(401).json({ message: "Login required" });
 
-    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
-      return res.status(400).json({ message: "Invalid post id" });
-    }
-
     const post = await Post.findOne({
-      _id: req.params.id,
+      _id: id,
       moderationStatus: { $nin: ["deleted"] },
     });
 
@@ -640,7 +592,7 @@ export const deletePost = async (req, res) => {
 
     const reason = isAdmin && !isOwner ? "admin_removed" : "user_request";
 
-    await Post.findByIdAndUpdate(req.params.id, {
+    await Post.findByIdAndUpdate(id, {
       moderationStatus: "deleted",
       deletedAt: new Date(),
       deletedBy: userId,
@@ -663,15 +615,8 @@ export const deletePost = async (req, res) => {
 // ===================== GET POST COUNT BY USERID =====================
 export const getPostCountByUserId = async (req, res) => {
   try {
-    const { userid } = req.params;
-
-    if (!userid) {
-      return res.status(400).json({ message: "UserId is required" });
-    }
-
-    if (!mongoose.Types.ObjectId.isValid(userid)) {
-      return res.status(400).json({ message: "Invalid user id" });
-    }
+    // userid (MongoDB _id) এর format validate middleware আগেই যাচাই করেছে
+    const { userid } = req.validatedData.params;
 
     const viewerId = req.user?.id || null;
     const isOwner = !!viewerId && viewerId.toString() === userid.toString();

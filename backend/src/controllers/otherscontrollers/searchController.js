@@ -4,13 +4,9 @@ import Post from "../../models/postmodel.js";
 import Handout from "../../models/handoutModel.js";
 import { getBlockedUserIds } from "../../helpers/blockHelper.js";
 
-const DEFAULT_LIMIT = 15;
-const MAX_LIMIT = 30;
 const PREVIEW_LIMIT = 3;
 const MAX_WORDS = 8;
-const MAX_QUERY_LENGTH = 100;
-
-const VALID_TYPES = ["all", "users", "posts", "handouts"];
+const QUERY_TIME_LIMIT_MS = 5000; // একটা খোঁজ এর বেশি সময় নিলে বন্ধ (সার্ভার আটকে যাওয়া ঠেকাতে)
 
 const HIDDEN_ACCOUNT_STATUSES = [
   "suspended",
@@ -39,17 +35,6 @@ const buildWordRegexes = (query) =>
 
 const allWordsMatchField = (field, regexes) =>
   regexes.map((regex) => ({ [field]: { $regex: regex } }));
-
-const parsePagination = (query) => {
-  let limit = parseInt(query.limit, 10);
-  if (isNaN(limit) || limit < 1) limit = DEFAULT_LIMIT;
-  if (limit > MAX_LIMIT) limit = MAX_LIMIT;
-
-  const cursor = query.cursor || null;
-  const cursorValid = !cursor || mongoose.Types.ObjectId.isValid(cursor);
-
-  return { limit, cursor, cursorValid };
-};
 
 // ===================== FILTERS (blockedIds সহ) =====================
 
@@ -135,7 +120,8 @@ const runPaginated = async (key, regexes, blockedIds, { limit, cursor }) => {
     .find(filter)
     .sort({ _id: -1 })
     .limit(limit + 1)
-    .select(config.select);
+    .select(config.select)
+    .maxTimeMS(QUERY_TIME_LIMIT_MS);
 
   if (config.populate) q = q.populate(...config.populate);
 
@@ -157,16 +143,11 @@ const runPaginated = async (key, regexes, blockedIds, { limit, cursor }) => {
 
 export const globalSearch = async (req, res) => {
   try {
-    const query = req.query.q?.trim().slice(0, MAX_QUERY_LENGTH);
+    // searchSchema আগেই যাচাই করেছে:
+    // q = trim করা (1–100 অক্ষর), type = all/users/posts/handouts (ডিফল্ট all),
+    // limit 1–30 (ডিফল্ট 15), cursor = সঠিক ObjectId (না-ও থাকতে পারে)
+    const { q: query, type, limit, cursor } = req.validatedData.query;
 
-    if (!query) {
-      return res.status(400).json({
-        success: false,
-        message: "Search query is required",
-      });
-    }
-
-    const type = VALID_TYPES.includes(req.query.type) ? req.query.type : "all";
     const regexes = buildWordRegexes(query);
 
     if (regexes.length === 0) {
@@ -199,14 +180,6 @@ export const globalSearch = async (req, res) => {
           posts: posts.hasMore,
           handouts: handouts.hasMore,
         },
-      });
-    }
-
-    const { limit, cursor, cursorValid } = parsePagination(req.query);
-    if (!cursorValid) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid cursor",
       });
     }
 

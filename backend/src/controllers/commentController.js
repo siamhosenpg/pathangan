@@ -1,4 +1,3 @@
-import mongoose from "mongoose";
 import Comment from "../models/commentsModel.js";
 import Post from "../models/postmodel.js";
 import { createNotification } from "./notification/notificationcontroller.js";
@@ -9,8 +8,6 @@ import { trackInterestInBackground } from "../helpers/feed/trackInterest.js";
 const USER_FIELDS =
   "name userid profileImage gender username badges greenmarkVerified";
 const MENTION_FIELDS = "name username";
-
-const isValidId = (id) => mongoose.Types.ObjectId.isValid(id);
 
 const isBlockedId = (blockedIds, id) =>
   blockedIds.some((b) => b.toString() === String(id));
@@ -30,11 +27,8 @@ const getAllowedPost = async (postId) => {
 // ===============================
 export const getCommentsCount = async (req, res) => {
   try {
-    const { postId } = req.params;
-
-    if (!isValidId(postId)) {
-      return res.status(400).json({ message: "Invalid post id" });
-    }
+    // postId-র format validate middleware আগেই যাচাই করেছে
+    const { postId } = req.validatedData.params;
 
     const blockedIds = await getBlockedUserIds(req.user?.id);
 
@@ -55,15 +49,9 @@ export const getCommentsCount = async (req, res) => {
 // ===============================
 export const createComment = async (req, res) => {
   try {
-    const { postId, text, parentCommentId } = req.body;
-
-    if (!postId || !isValidId(postId)) {
-      return res.status(400).json({ message: "Valid postId is required" });
-    }
-
-    if (!text?.trim()) {
-      return res.status(400).json({ message: "text is required" });
-    }
+    // createCommentSchema আগেই যাচাই করেছে:
+    // postId = সঠিক ObjectId, text = trim করা (1–1000 অক্ষর), parentCommentId = ObjectId বা না থাকা
+    const { postId, text, parentCommentId } = req.validatedData.body;
 
     const post = await getAllowedPost(postId);
     if (!post) {
@@ -83,10 +71,6 @@ export const createComment = async (req, res) => {
     let replyToUserId = null;
 
     if (parentCommentId) {
-      if (!isValidId(parentCommentId)) {
-        return res.status(400).json({ message: "Invalid parentCommentId" });
-      }
-
       const target = await Comment.findById(parentCommentId).select(
         "postId parentCommentId commentUserId",
       );
@@ -112,7 +96,7 @@ export const createComment = async (req, res) => {
     const newComment = await Comment.create({
       postId,
       commentUserId: req.user.id,
-      text: text.trim(),
+      text,
       parentCommentId: rootParentId,
       replyToUserId,
     });
@@ -172,11 +156,9 @@ export const createComment = async (req, res) => {
 // ===============================
 export const getCommentsByPost = async (req, res) => {
   try {
-    const { postId } = req.params;
-
-    if (!isValidId(postId)) {
-      return res.status(400).json({ message: "Invalid post id" });
-    }
+    // postId ObjectId, page >= 1, limit 1–50 (ডিফল্ট page 1, limit 10)
+    const { postId } = req.validatedData.params;
+    const { page, limit } = req.validatedData.query;
 
     const post = await getAllowedPost(postId);
     if (!post) {
@@ -196,8 +178,6 @@ export const getCommentsByPost = async (req, res) => {
     const blockFilter =
       blockedIds.length > 0 ? { commentUserId: { $nin: blockedIds } } : {};
 
-    const page = Number(req.query.page) || 1;
-    const limit = Number(req.query.limit) || 10;
     const skip = (page - 1) * limit;
 
     const [comments, total] = await Promise.all([
@@ -249,24 +229,9 @@ export const getCommentsByPost = async (req, res) => {
 // ===============================
 export const updateComment = async (req, res) => {
   try {
-    const { commentId } = req.params;
-    const { text } = req.body;
-
-    if (!isValidId(commentId)) {
-      return res.status(400).json({ message: "Invalid comment id" });
-    }
-
-    const newText = typeof text === "string" ? text.trim() : "";
-
-    if (!newText) {
-      return res.status(400).json({ message: "text is required" });
-    }
-
-    if (newText.length > 1000) {
-      return res
-        .status(400)
-        .json({ message: "Comment cannot exceed 1000 characters" });
-    }
+    const { commentId } = req.validatedData.params;
+    // text আগেই trim হয়েছে এবং 1–1000 অক্ষরের মধ্যে যাচাই হয়েছে
+    const { text: newText } = req.validatedData.body;
 
     // owner না হলে এই query কিছুই খুঁজে পাবে না
     const updated = await Comment.findOneAndUpdate(
@@ -305,11 +270,7 @@ export const updateComment = async (req, res) => {
 // ===============================
 export const deleteComment = async (req, res) => {
   try {
-    const { commentId } = req.params;
-
-    if (!isValidId(commentId)) {
-      return res.status(400).json({ message: "Invalid comment id" });
-    }
+    const { commentId } = req.validatedData.params;
 
     const comment = await Comment.findById(commentId);
     if (!comment) {
@@ -374,11 +335,8 @@ export const deleteComment = async (req, res) => {
 // ===============================
 export const getRepliesByComment = async (req, res) => {
   try {
-    const { commentId } = req.params;
-
-    if (!isValidId(commentId)) {
-      return res.status(400).json({ message: "Invalid comment id" });
-    }
+    const { commentId } = req.validatedData.params;
+    const { page, limit } = req.validatedData.query;
 
     const blockedIds = await getBlockedUserIds(req.user?.id);
 
@@ -396,8 +354,6 @@ export const getRepliesByComment = async (req, res) => {
     const blockFilter =
       blockedIds.length > 0 ? { commentUserId: { $nin: blockedIds } } : {};
 
-    const page = Number(req.query.page) || 1;
-    const limit = Number(req.query.limit) || 10;
     const skip = (page - 1) * limit;
 
     const [replies, totalReplies] = await Promise.all([

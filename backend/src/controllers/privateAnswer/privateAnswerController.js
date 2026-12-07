@@ -1,4 +1,3 @@
-import mongoose from "mongoose";
 import Answer from "../../models/answer/answerModel.js";
 import PrivateQuestion from "../../models/PrivateQuestion.js";
 import { getBlockRelation } from "../../helpers/blockHelper.js";
@@ -11,20 +10,6 @@ import {
   withAnswerNotice,
 } from "../../helpers/moderation/answerModeration.js";
 
-// Answer schema এর minlength 5 এর সাথে মিল রাখা হলো
-const MIN_ANSWER = 5;
-const MAX_ANSWER = 2000;
-
-const validateText = (text) => {
-  const t = text?.trim();
-  if (!t) return "Answer text is required";
-  if (t.length < MIN_ANSWER)
-    return `Answer must be at least ${MIN_ANSWER} characters`;
-  if (t.length > MAX_ANSWER)
-    return `Answer cannot exceed ${MAX_ANSWER} characters`;
-  return null;
-};
-
 // answer এর populate করা user mask করে পাঠানো
 // isOwner true হলে moderationNotice বসে, moderationHistory সবসময় সরে যায়
 const shapeAnswer = (answerDoc, isOwner = true) => {
@@ -35,14 +20,12 @@ const shapeAnswer = (answerDoc, isOwner = true) => {
 // ===================== CREATE PRIVATE ANSWER =====================
 export const createPrivateAnswer = async (req, res) => {
   try {
-    const { questionId } = req.params;
+    const { questionId } = req.validatedData.params;
+    // text আগেই trim হয়েছে এবং 5–2000 অক্ষরের মধ্যে যাচাই হয়েছে
+    const { text } = req.validatedData.body;
     const userId = req.user?.id;
 
     if (!userId) return res.status(401).json({ message: "Login required" });
-
-    if (!mongoose.Types.ObjectId.isValid(questionId)) {
-      return res.status(400).json({ message: "Invalid question ID" });
-    }
 
     const privateQuestion = await PrivateQuestion.findOne({
       _id: questionId,
@@ -78,12 +61,6 @@ export const createPrivateAnswer = async (req, res) => {
         .json({ message: "This question has been ignored" });
     }
 
-    const { text } = req.body;
-    const textError = validateText(text);
-    if (textError) return res.status(400).json({ message: textError });
-
-    const trimmed = text.trim();
-
     // soft delete হওয়া উত্তর ধরা হবে না
     const existing = await Answer.findOne({
       questionId,
@@ -97,9 +74,9 @@ export const createPrivateAnswer = async (req, res) => {
     }
 
     // ── ধাপ ১: Local filter (API call ছাড়া, তাৎক্ষণিক) ──
-    const local = checkBadText(trimmed);
+    const local = checkBadText(text);
 
-    const answerData = { questionId, userId, text: trimmed };
+    const answerData = { questionId, userId, text };
 
     // Local filter কিছু পেলে সরাসরি auto_hidden, Gemini call হবে না
     if (local.flagged) {
@@ -118,7 +95,7 @@ export const createPrivateAnswer = async (req, res) => {
 
     // ── ধাপ ২: save-এর পরে background-এ Gemini দিয়ে যাচাই ──
     if (!local.flagged) {
-      moderateAnswerInBackground(answer._id, trimmed);
+      moderateAnswerInBackground(answer._id, text);
     }
 
     return res.status(201).json({
@@ -145,14 +122,10 @@ export const createPrivateAnswer = async (req, res) => {
 // ===================== GET ANSWER BY QUESTION ID (শুধু participant) =====================
 export const getPrivateAnswerByQuestion = async (req, res) => {
   try {
-    const { questionId } = req.params;
+    const { questionId } = req.validatedData.params;
     const userId = req.user?.id;
 
     if (!userId) return res.status(401).json({ message: "Login required" });
-
-    if (!mongoose.Types.ObjectId.isValid(questionId)) {
-      return res.status(400).json({ message: "Invalid question ID" });
-    }
 
     const privateQuestion = await PrivateQuestion.findOne({
       _id: questionId,
@@ -205,20 +178,11 @@ export const getPrivateAnswerByQuestion = async (req, res) => {
 // ===================== EDIT PRIVATE ANSWER (শুধু যে উত্তর দিয়েছে) =====================
 export const editPrivateAnswer = async (req, res) => {
   try {
-    const { answerId } = req.params;
+    const { answerId } = req.validatedData.params;
+    const { text: trimmed } = req.validatedData.body;
     const userId = req.user?.id;
 
     if (!userId) return res.status(401).json({ message: "Login required" });
-
-    if (!mongoose.Types.ObjectId.isValid(answerId)) {
-      return res.status(400).json({ message: "Invalid answer ID" });
-    }
-
-    const { text } = req.body;
-    const textError = validateText(text);
-    if (textError) return res.status(400).json({ message: textError });
-
-    const trimmed = text.trim();
 
     const answer = await Answer.findOne({ _id: answerId, isDeleted: false });
     if (!answer) return res.status(404).json({ message: "Answer not found" });
@@ -282,14 +246,10 @@ export const editPrivateAnswer = async (req, res) => {
 // ===================== SOFT DELETE PRIVATE ANSWER (শুধু যে উত্তর দিয়েছে) =====================
 export const deletePrivateAnswer = async (req, res) => {
   try {
-    const { answerId } = req.params;
+    const { answerId } = req.validatedData.params;
     const userId = req.user?.id;
 
     if (!userId) return res.status(401).json({ message: "Login required" });
-
-    if (!mongoose.Types.ObjectId.isValid(answerId)) {
-      return res.status(400).json({ message: "Invalid answer ID" });
-    }
 
     const answer = await Answer.findOne({ _id: answerId, isDeleted: false });
     if (!answer) return res.status(404).json({ message: "Answer not found" });

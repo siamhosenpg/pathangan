@@ -244,11 +244,21 @@ UserSchema.index({ "settings.language": 1 });
 // =============================
 // 🔥 Auto User ID Generator
 // =============================
-UserSchema.pre("save", async function (next) {
-  if (!this.userid) {
-    this.userid = Math.floor(1000000 + Math.random() * 9000000);
+// random 7 অঙ্কের ID। অন্য কারো সাথে মিলে গেলে আবার বানানো হয়
+// (আগে মিল দেখা হতো না, তাই user বাড়লে Register হঠাৎ 500 দিত)
+UserSchema.pre("save", async function () {
+  if (this.userid) return;
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = Math.floor(1000000 + Math.random() * 9000000);
+    const taken = await this.constructor.exists({ userid: candidate });
+    if (!taken) {
+      this.userid = candidate;
+      return;
+    }
   }
-  next();
+
+  throw new Error("Could not generate a unique user id");
 });
 
 // =============================

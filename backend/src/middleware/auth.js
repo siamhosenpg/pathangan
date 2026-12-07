@@ -1,72 +1,122 @@
 import jwt from "jsonwebtoken";
 import User from "../models/usermodel.js";
+import { ALLOWED_ORIGINS } from "../config/allowedOrigins.js";
 
-// এই status এর ইউজার পুরনো token দিয়েও API ব্যবহার করতে পারবে না
-const BLOCKED_STATUSES = ["deleted"];
+// শুধু এই অবস্থার account API ব্যবহার করতে পারবে।
+// authController-এর login-ও এই তালিকাই ব্যবহার করে, তাই দুই জায়গার নিয়ম আলাদা হবে না
+export const ACTIVE_ACCOUNT_STATUSES = ["active", "warned"];
+
+const OBJECT_ID = /^[0-9a-fA-F]{24}$/;
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 // মোবাইল অ্যাপ Bearer token পাঠায়, web cookie পাঠায়।
 // Bearer আগে চেক করা হচ্ছে, যাতে পুরনো user এর cookie থেকে গেলেও
 // নতুন user এর Bearer token-ই কাজ করে।
+// fromCookie: token কোথা থেকে এসেছে (CSRF সুরক্ষার জন্য জানা দরকার)
 const extractToken = (req) => {
   const auth = req.headers.authorization;
-  if (auth?.startsWith("Bearer ")) return auth.split(" ")[1];
-  if (req.cookies?.token) return req.cookies.token;
-  return null;
+  if (auth?.startsWith("Bearer ")) {
+    return { token: auth.split(" ")[1], fromCookie: false };
+  }
+  if (req.cookies?.token) {
+    return { token: req.cookies.token, fromCookie: true };
+  }
+  return { token: null, fromCookie: false };
 };
 
-// token ঠিক থাকলেও ইউজার এখন ডিলিট অবস্থায় আছে কি না DB তে দেখা হয়
-const isBlockedAccount = async (userId) => {
-  const dbUser = await User.findById(userId).select("accountStatus").lean();
-  return !dbUser || BLOCKED_STATUSES.includes(dbUser.accountStatus);
+// CSRF: cookie browser নিজে থেকেই পাঠায়, এমনকি অন্য কোনো সাইটের form থেকেও।
+// তাই cookie দিয়ে লেখার (POST/PUT/PATCH/DELETE) request এলে Origin আমাদের
+// অনুমোদিত সাইটের হতে হবে। Bearer token এই ঝুঁকির বাইরে, তাই অ্যাপে প্রভাব নেই।
+// Origin header না থাকলে এটা browser-এর cross-site request না (curl, অ্যাপ ইত্যাদি)
+const isCrossSiteWrite = (req) => {
+  if (SAFE_METHODS.has(req.method)) return false;
+  const origin = req.headers.origin;
+  if (!origin) return false;
+  return !ALLOWED_ORIGINS.includes(origin);
 };
+
+// token সঠিক হলে decoded ফেরত দেয়, নইলে null (কখনো throw করে না)
+const verifyToken = (token) => {
+  try {
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+      algorithms: ["HS256"], // অন্য algorithm-এ বানানো token মানা হবে না
+    });
+    return OBJECT_ID.test(String(decoded?.id)) ? decoded : null;
+  } catch {
+    return null;
+  }
+};
+
+// token ঠিক থাকলেও account-এর বর্তমান অবস্থা আর role সবসময় DB থেকে নেওয়া হয়।
+// database সমস্যা হলে throw করে, caller সেটা আলাদাভাবে সামলায়
+const loadAccount = (userId) =>
+  User.findById(userId).select("accountStatus role username").lean();
+
+const toRequestUser = (decoded, account) => ({
+  id: String(decoded.id),
+  role: account.role, // token-এর পুরনো role নয়, DB-র বর্তমান role
+  username: account.username,
+});
 
 export async function protect(req, res, next) {
-  try {
-    const token = extractToken(req);
-    if (!token) {
-      return res.status(401).json({ message: "Not authorized, no token" });
-    }
+  const { token, fromCookie } = extractToken(req);
+  if (!token) {
+    return res.status(401).json({ message: "Not authorized, no token" });
+  }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+  // 403 দিচ্ছি, 401 নয়: অ্যাপ 401 পেলে user-কে logout করে দেয়
+  if (fromCookie && isCrossSiteWrite(req)) {
+    return res.status(403).json({ message: "Cross-site request blocked" });
+  }
 
-    if (await isBlockedAccount(decoded.id)) {
-      return res.status(401).json({ message: "Account no longer exists" });
-    }
-
-    req.user = {
-      id: decoded.id,
-      role: decoded.role,
-      username: decoded.username,
-    };
-    next();
-  } catch (err) {
+  const decoded = verifyToken(token);
+  if (!decoded) {
     return res.status(401).json({ message: "Invalid token" });
   }
+
+  let account;
+  try {
+    account = await loadAccount(decoded.id);
+  } catch (err) {
+    // database সমস্যায় 401 দিলে অ্যাপ user-কে logout করে দিত, তাই এটা 500
+    console.error("protect error:", err);
+    return res.status(500).json({ message: "Server error" });
+  }
+
+  if (!account || account.accountStatus === "deleted") {
+    return res.status(401).json({ message: "Account no longer exists" });
+  }
+
+  // banned / suspended / deactivated / under_review: পুরনো token দিয়েও ঢোকা যাবে না
+  if (!ACTIVE_ACCOUNT_STATUSES.includes(account.accountStatus)) {
+    return res.status(401).json({ message: "Your account is not active" });
+  }
+
+  req.user = toRequestUser(decoded, account);
+  next();
 }
 
 export async function optionalAuth(req, res, next) {
+  req.user = null;
+
+  const { token, fromCookie } = extractToken(req);
+  if (!token) return next();
+
+  // অন্য সাইট থেকে আসা cookie-র লেখার request: guest হিসেবে ধরা হবে
+  if (fromCookie && isCrossSiteWrite(req)) return next();
+
+  const decoded = verifyToken(token);
+  if (!decoded) return next();
+
   try {
-    const token = extractToken(req);
-    if (!token) {
-      req.user = null;
-      return next();
+    const account = await loadAccount(decoded.id);
+    if (account && ACTIVE_ACCOUNT_STATUSES.includes(account.accountStatus)) {
+      req.user = toRequestUser(decoded, account);
     }
-
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-    if (await isBlockedAccount(decoded.id)) {
-      req.user = null;
-      return next();
-    }
-
-    req.user = {
-      id: decoded.id,
-      role: decoded.role,
-      username: decoded.username,
-    };
-    next();
-  } catch {
-    req.user = null;
-    next();
+  } catch (err) {
+    // database সমস্যায় guest হিসেবেই চলবে (কম অধিকার, তাই নিরাপদ দিক)
+    console.error("optionalAuth error:", err);
   }
+
+  next();
 }

@@ -1,37 +1,30 @@
 import Follow from "../models/followModel.js";
 import User from "../models/usermodel.js";
-import mongoose from "mongoose";
 import { createNotification } from "../controllers/notification/notificationcontroller.js";
 import { Notification } from "../models/notification/notificationmodel.js";
 import { getBlockedUserIds, getBlockRelation } from "../helpers/blockHelper.js"; // path মিলিয়ে নাও
 
-const DEFAULT_LIMIT = 20;
-const MAX_LIMIT = 50;
-
-// 🔹 Helper: limit ar cursor parse kora
-const parsePagination = (query) => {
-  let limit = parseInt(query.limit, 10);
-  if (isNaN(limit) || limit < 1) limit = DEFAULT_LIMIT;
-  if (limit > MAX_LIMIT) limit = MAX_LIMIT;
-
-  const cursor = query.cursor || null;
-  const cursorValid = !cursor || mongoose.Types.ObjectId.isValid(cursor);
-
-  return { limit, cursor, cursorValid };
-};
+// এই অবস্থার account-কে follow করা যাবে না, আর তাদের count দেখানো হবে না
+const INACTIVE_ACCOUNT_STATUSES = ["deleted", "banned", "deactivated"];
 
 // 🔹 Follow a user
 export const followUser = async (req, res) => {
   try {
-    const { userId } = req.params;
-    const followerId = req.user.id;
-
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(400).json({ message: "Invalid user id" });
-    }
+    // userId আগেই যাচাই হয়েছে এবং ছোট হাতের ObjectId হয়ে এসেছে
+    const { userId } = req.validatedData.params;
+    const followerId = req.user.id.toString();
 
     if (userId === followerId) {
       return res.status(400).json({ message: "You cannot follow yourself" });
+    }
+
+    // ── যে user আসলে নেই বা ডিলিট/ব্যান/ডিঅ্যাকটিভ, তাকে follow করা যাবে না ──
+    const target = await User.exists({
+      _id: userId,
+      accountStatus: { $nin: INACTIVE_ACCOUNT_STATUSES },
+    });
+    if (!target) {
+      return res.status(404).json({ message: "User not found" });
     }
 
     // ── Block check: দুই দিকের যেকোনো block থাকলে follow করা যাবে না ──
@@ -45,7 +38,16 @@ export const followUser = async (req, res) => {
       return res.status(400).json({ message: "Already following this user" });
     }
 
-    const follow = await Follow.create({ followerId, followingId: userId });
+    let follow;
+    try {
+      follow = await Follow.create({ followerId, followingId: userId });
+    } catch (err) {
+      // একসাথে দুটো request এলে unique index দ্বিতীয়টা ঠেকায়
+      if (err.code === 11000) {
+        return res.status(400).json({ message: "Already following this user" });
+      }
+      throw err;
+    }
 
     await Promise.all([
       User.findByIdAndUpdate(userId, {
@@ -80,12 +82,8 @@ export const followUser = async (req, res) => {
 // 🔹 Unfollow a user
 export const unfollowUser = async (req, res) => {
   try {
-    const { userId } = req.params;
-    const followerId = req.user.id;
-
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(400).json({ message: "Invalid user id" });
-    }
+    const { userId } = req.validatedData.params;
+    const followerId = req.user.id.toString();
 
     const deleted = await Follow.findOneAndDelete({
       followerId,
@@ -98,13 +96,16 @@ export const unfollowUser = async (req, res) => {
         .json({ message: "You are not following this user" });
     }
 
+    // counter কখনো 0-এর নিচে নামবে না
     await Promise.all([
-      User.findByIdAndUpdate(userId, {
-        $inc: { "activityStats.totalFollowers": -1 },
-      }),
-      User.findByIdAndUpdate(followerId, {
-        $inc: { "activityStats.totalFollowing": -1 },
-      }),
+      User.updateOne(
+        { _id: userId, "activityStats.totalFollowers": { $gt: 0 } },
+        { $inc: { "activityStats.totalFollowers": -1 } },
+      ),
+      User.updateOne(
+        { _id: followerId, "activityStats.totalFollowing": { $gt: 0 } },
+        { $inc: { "activityStats.totalFollowing": -1 } },
+      ),
     ]);
 
     // ✅ Unfollow korle follow notification remove koro
@@ -131,16 +132,9 @@ export const unfollowUser = async (req, res) => {
 // GET /followers/:userId?limit=20&cursor=<lastId>
 export const getFollowers = async (req, res) => {
   try {
-    const { userId } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(400).json({ message: "Invalid user id" });
-    }
-
-    const { limit, cursor, cursorValid } = parsePagination(req.query);
-    if (!cursorValid) {
-      return res.status(400).json({ message: "Invalid cursor" });
-    }
+    const { userId } = req.validatedData.params;
+    // limit 1–50 (ডিফল্ট 20), cursor = সঠিক ObjectId (না-ও থাকতে পারে)
+    const { limit, cursor } = req.validatedData.query;
 
     const blockedIds = await getBlockedUserIds(req.user?.id);
 
@@ -192,16 +186,8 @@ export const getFollowers = async (req, res) => {
 // GET /following/:userId?limit=20&cursor=<lastId>
 export const getFollowing = async (req, res) => {
   try {
-    const { userId } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(400).json({ message: "Invalid user id" });
-    }
-
-    const { limit, cursor, cursorValid } = parsePagination(req.query);
-    if (!cursorValid) {
-      return res.status(400).json({ message: "Invalid cursor" });
-    }
+    const { userId } = req.validatedData.params;
+    const { limit, cursor } = req.validatedData.query;
 
     const blockedIds = await getBlockedUserIds(req.user?.id);
 
@@ -248,13 +234,13 @@ export const getFollowing = async (req, res) => {
 // 🔹 Get followers count
 export const getFollowersCount = async (req, res) => {
   try {
-    const { userId } = req.params;
+    const { userId } = req.validatedData.params;
 
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(400).json({ message: "Invalid user id" });
-    }
-
-    const user = await User.findById(userId)
+    // ডিলিট/ব্যান/ডিঅ্যাকটিভ account-এর count দেখানো হবে না (0 ফেরত)
+    const user = await User.findOne({
+      _id: userId,
+      accountStatus: { $nin: INACTIVE_ACCOUNT_STATUSES },
+    })
       .select("activityStats.totalFollowers")
       .lean();
 
@@ -271,13 +257,12 @@ export const getFollowersCount = async (req, res) => {
 // 🔹 Get following count
 export const getFollowingCount = async (req, res) => {
   try {
-    const { userId } = req.params;
+    const { userId } = req.validatedData.params;
 
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(400).json({ message: "Invalid user id" });
-    }
-
-    const user = await User.findById(userId)
+    const user = await User.findOne({
+      _id: userId,
+      accountStatus: { $nin: INACTIVE_ACCOUNT_STATUSES },
+    })
       .select("activityStats.totalFollowing")
       .lean();
 
@@ -294,14 +279,10 @@ export const getFollowingCount = async (req, res) => {
 // 🔹 Check if following
 export const checkIsFollowing = async (req, res) => {
   try {
-    const { userId } = req.params;
+    const { userId } = req.validatedData.params;
     const followerId = req.user.id;
 
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(400).json({ message: "Invalid user id" });
-    }
-
-    const exists = await Follow.findOne({ followerId, followingId: userId });
+    const exists = await Follow.exists({ followerId, followingId: userId });
     return res.status(200).json({ success: true, isFollowing: !!exists });
   } catch (err) {
     console.error("Check following error:", err);

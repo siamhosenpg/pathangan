@@ -1,4 +1,3 @@
-import mongoose from "mongoose";
 import Post from "../../models/postmodel.js";
 import Reaction from "../../models/reactionModel.js";
 import Follow from "../../models/followModel.js";
@@ -13,11 +12,10 @@ import {
 
 export const getPostsByUserId = async (req, res) => {
   try {
-    const userId = req.params.userid;
-
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(400).json({ message: "Invalid user id" });
-    }
+    // validate middleware আগেই যাচাই করেছে:
+    // userid = সঠিক ObjectId, limit = 1–50 (ডিফল্ট 10), cursor = সঠিক Date, postType = post/question/course
+    const { userid: userId } = req.validatedData.params;
+    const { limit, cursor, postType } = req.validatedData.query;
 
     // ── ডিলিট হওয়া ইউজারের পোস্ট কেউ দেখতে পারবে না (login না থাকলেও) ──
     if (await isUserDeleted(userId)) {
@@ -50,19 +48,21 @@ export const getPostsByUserId = async (req, res) => {
       }
     }
 
-    const limit = parseInt(req.query.limit) || 10;
-    const cursor = req.query.cursor ? new Date(req.query.cursor) : null;
-    const postType = req.query.postType || null;
+    // মালিক নিজের profile-এ private ও auto_hidden দেখবে।
+    // অন্যরা শুধু public ও দেখা যায় এমন post দেখবে (getPostCountByUserId-এর নিয়মের সাথে মিল)
+    const query = isOwner
+      ? {
+          userid: userId,
+          moderationStatus: { $nin: ["deleted", "removed"] },
+        }
+      : {
+          userid: userId,
+          privacy: "public",
+          moderationStatus: {
+            $nin: ["deleted", "removed", "auto_hidden", "hidden"],
+          },
+        };
 
-    // auto_hidden post শুধু মালিক নিজের profile-এ দেখবে
-    const query = {
-      userid: userId,
-      moderationStatus: {
-        $nin: isOwner
-          ? ["deleted", "removed"]
-          : ["deleted", "removed", "auto_hidden"],
-      },
-    };
     if (cursor) query.createdAt = { $lt: cursor };
     if (postType) query.postType = postType;
 

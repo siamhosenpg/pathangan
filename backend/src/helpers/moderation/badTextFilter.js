@@ -187,10 +187,12 @@ const HARMFUL_PHRASES = [
   "moira ja",
 ].map(nb);
 
-const MESSAGES = {
-  obscene: "এই text-এ অশ্লীল ভাষা আছে",
-  harmful: "এই text-এ ক্ষতিকর বিষয় আছে",
-  obscene_and_harmful: "এই text-এ অশ্লীল ও ক্ষতিকর বিষয় আছে",
+// ক্লায়েন্টে যে বার্তা যাবে। categorizePost.js ও checkTexts এখান থেকেই নেয়
+export const FLAG_MESSAGES = {
+  obscene: "This text contains inappropriate language.",
+  harmful: "This text contains harmful content.",
+  obscene_and_harmful:
+    "This text contains inappropriate language and harmful content.",
 };
 
 // f u c k, f.u.c.k, f-u-c-k: পরপর ৩টি বা বেশি একক ইংরেজি অক্ষর জোড়া লাগানো
@@ -276,5 +278,5 @@ export function checkBadText(rawText) {
         ? "obscene"
         : "harmful";
 
-  return { flagged: true, flagType, message: MESSAGES[flagType] };
+  return { flagged: true, flagType, message: FLAG_MESSAGES[flagType] };
 }

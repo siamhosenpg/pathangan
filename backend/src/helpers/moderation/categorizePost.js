@@ -10,7 +10,7 @@ import {
   normalizeCategory,
 } from "../feed/categoryTaxonomy.js";
 import { classifyByKeywords } from "./keywordClassifier.js";
-import { checkBadText } from "./badTextFilter.js";
+import { checkBadText, FLAG_MESSAGES } from "./badTextFilter.js";
 
 // Model-এর নাম পরিবর্তন হতে পারে, .env-এ GEMINI_MODEL দিয়ে বদলানো যাবে
 // ai.google.dev/gemini-api/docs/models থেকে দেখে নিন
@@ -140,30 +140,20 @@ function extractResult(raw) {
   };
 }
 
-// Flag অনুযায়ী ধরন ও বাংলা বার্তা তৈরি
+// Flag অনুযায়ী ধরন ও বার্তা তৈরি (বার্তা badTextFilter.js-এর FLAG_MESSAGES থেকে)
 function buildFlag({ isObscene, isHarmful }) {
-  if (isObscene && isHarmful) {
-    return {
-      flagged: true,
-      flagType: "obscene_and_harmful",
-      message: "এই text-এ অশ্লীল ও ক্ষতিকর বিষয় আছে",
-    };
-  }
-  if (isObscene) {
-    return {
-      flagged: true,
-      flagType: "obscene",
-      message: "এই text-এ অশ্লীল ভাষা আছে",
-    };
-  }
-  if (isHarmful) {
-    return {
-      flagged: true,
-      flagType: "harmful",
-      message: "এই text-এ ক্ষতিকর বিষয় আছে",
-    };
-  }
-  return { flagged: false, flagType: "none", message: null };
+  const flagType =
+    isObscene && isHarmful
+      ? "obscene_and_harmful"
+      : isObscene
+        ? "obscene"
+        : isHarmful
+          ? "harmful"
+          : null;
+
+  if (!flagType) return { flagged: false, flagType: "none", message: null };
+
+  return { flagged: true, flagType, message: FLAG_MESSAGES[flagType] };
 }
 
 // বেশি বড় text-এর শুরু ও শেষ দুটোই যাচাই হয়, মাঝখানে লুকিয়ে রাখা যায় না

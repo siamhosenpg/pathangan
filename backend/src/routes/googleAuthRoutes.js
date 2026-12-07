@@ -1,17 +1,18 @@
 import express from "express";
 import passport from "../config/passport.js";
-import { protect } from "../middleware/auth.js";
+import { validate } from "../middleware/validate.js";
 import {
   googleCallback,
   googleMobileAuth,
 } from "../controllers/googleAuthController.js";
+import { googleMobileSchema } from "../validations/googleAuth.validation.js";
 
 const router = express.Router();
 
 // ── Web Flow ──────────────────────────────────────────────────────────────────
 
 // Step 1: Google login page এ নিয়ে যাবে
-// Frontend: <a href="/api/auth/google">Login with Google</a>
+// Frontend: <a href="/googleauth/google">Login with Google</a>
 router.get(
   "/google",
   passport.authenticate("google", {
@@ -33,6 +34,6 @@ router.get(
 // ── Mobile Flow ───────────────────────────────────────────────────────────────
 
 // Expo app থেকে POST করবে — JWT ফিরে পাবে
-router.post("/google/mobile", googleMobileAuth);
+router.post("/google/mobile", validate(googleMobileSchema), googleMobileAuth);
 
 export default router;

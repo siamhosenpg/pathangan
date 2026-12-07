@@ -7,12 +7,39 @@ import {
   deletePrivateAnswer,
 } from "../../controllers/privateAnswer/privateAnswerController.js";
 import { protect } from "../../middleware/auth.js";
+import { validate } from "../../middleware/validate.js";
+import {
+  createPrivateAnswerSchema,
+  getPrivateAnswerSchema,
+  editPrivateAnswerSchema,
+  deletePrivateAnswerSchema,
+} from "../../validations/privateAnswer.validation.js";
 
 const router = express.Router();
 
-router.post("/:questionId", protect, createPrivateAnswer);
-router.get("/:questionId", protect, getPrivateAnswerByQuestion);
-router.patch("/:answerId", protect, editPrivateAnswer);
-router.delete("/:answerId", protect, deletePrivateAnswer);
+router.post(
+  "/:questionId",
+  protect,
+  validate(createPrivateAnswerSchema),
+  createPrivateAnswer,
+);
+router.get(
+  "/:questionId",
+  protect,
+  validate(getPrivateAnswerSchema),
+  getPrivateAnswerByQuestion,
+);
+router.patch(
+  "/:answerId",
+  protect,
+  validate(editPrivateAnswerSchema),
+  editPrivateAnswer,
+);
+router.delete(
+  "/:answerId",
+  protect,
+  validate(deletePrivateAnswerSchema),
+  deletePrivateAnswer,
+);
 
 export default router;

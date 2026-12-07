@@ -1,4 +1,3 @@
-import mongoose from "mongoose";
 import Post from "../../models/postmodel.js";
 import Reaction from "../../models/reactionModel.js";
 import Follow from "../../models/followModel.js";
@@ -10,23 +9,33 @@ import {
 } from "../../helpers/moderation/moderationNotice.js";
 
 // সবার কাছ থেকে লুকানো থাকবে (list/feed-এর জন্য)
-const HIDDEN_STATUSES = ["deleted", "removed", "auto_hidden"];
+const HIDDEN_STATUSES = ["deleted", "removed", "auto_hidden", "hidden"];
 
-// মালিক নিজের profile-এ auto_hidden দেখতে পারবে, এই দুটো ছাড়া
+// মালিক নিজের profile-এ auto_hidden / hidden দেখতে পারবে, এই দুটো ছাড়া
 const OWNER_HIDDEN_STATUSES = ["deleted", "removed"];
+
+// list-এর প্রতিটা question: মালিক হলে moderation বার্তা বসে,
+// moderationHistory ও reportCount (ভেতরের তথ্য) কারো response-এ যায় না
+const prepareQuestion = (q, isOwner) => {
+  const clean = { ...attachModerationNotice(q, isOwner) };
+  delete clean.reportCount;
+  return clean;
+};
 
 // ===================== GET ALL QUESTION POSTS (cursor-based, N+1 fixed) =====================
 export const getAllQuestions = async (req, res) => {
   try {
-    const limit = parseInt(req.query.limit) || 10;
-    const cursor = req.query.cursor ? new Date(req.query.cursor) : null;
+    // limit 1–50 (ডিফল্ট 10), cursor = সঠিক Date (না-ও থাকতে পারে)
+    const { limit, cursor } = req.validatedData.query;
     const userId = req.user?.id || null;
 
     // ── Block: দুই দিকের blocked user ID ──────────────────
     const blockedIds = await getBlockedUserIds(userId);
 
+    // public feed-এ শুধু public question (private আগে এখানে এসে যেত)
     const query = {
       postType: "question",
+      privacy: "public",
       moderationStatus: { $nin: HIDDEN_STATUSES },
     };
     if (cursor) query.createdAt = { $lt: cursor };
@@ -83,8 +92,11 @@ export const getAllQuestions = async (req, res) => {
 
     // ── Final merge: isReacted + userid.isFollowing ────────
     let finalQuestions = questions.map((q) => {
+      const isOwner =
+        !!userId && q.userid?._id?.toString() === userId.toString();
+
       const merged = {
-        ...q,
+        ...prepareQuestion(q, isOwner),
         isReacted: reactedSet.has(q._id.toString()),
       };
 
@@ -108,21 +120,16 @@ export const getAllQuestions = async (req, res) => {
         : null,
     });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    console.error("getAllQuestions error:", err);
+    res.status(500).json({ message: "Server error" });
   }
 };
 
 // ===================== GET QUESTION POSTS BY USERID =====================
 export const getQuestionsByUserId = async (req, res) => {
   try {
-    const { userid } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(userid)) {
-      return res.status(400).json({ message: "Invalid user id" });
-    }
-
-    const limit = parseInt(req.query.limit) || 10;
-    const cursor = req.query.cursor ? new Date(req.query.cursor) : null;
+    const { userid } = req.validatedData.params;
+    const { limit, cursor } = req.validatedData.query;
     const currentUserId = req.user?.id || null;
 
     // নিজের profile দেখছে কিনা
@@ -140,14 +147,20 @@ export const getQuestionsByUserId = async (req, res) => {
       });
     }
 
-    // auto_hidden question শুধু মালিক নিজের profile-এ দেখবে
-    const query = {
-      userid,
-      postType: "question",
-      moderationStatus: {
-        $nin: isOwner ? OWNER_HIDDEN_STATUSES : HIDDEN_STATUSES,
-      },
-    };
+    // মালিক নিজের profile-এ private ও auto_hidden দেখবে।
+    // অন্যরা শুধু public ও দেখা যায় এমন question দেখবে
+    const query = isOwner
+      ? {
+          userid,
+          postType: "question",
+          moderationStatus: { $nin: OWNER_HIDDEN_STATUSES },
+        }
+      : {
+          userid,
+          postType: "question",
+          privacy: "public",
+          moderationStatus: { $nin: HIDDEN_STATUSES },
+        };
     if (cursor) query.createdAt = { $lt: cursor };
 
     const questions = await Post.find(query)
@@ -200,11 +213,9 @@ export const getQuestionsByUserId = async (req, res) => {
     }
 
     // ── Final merge ──────────────────────────────────────
-    // attachModerationNotice: মালিক হলে auto_hidden question-এ বার্তা বসায়,
-    // আর moderationHistory response থেকে সরিয়ে দেয়
     let finalQuestions = questions.map((q) => {
       const merged = {
-        ...attachModerationNotice(q, isOwner),
+        ...prepareQuestion(q, isOwner),
         isReacted: reactedSet.has(q._id.toString()),
       };
 
@@ -229,6 +240,7 @@ export const getQuestionsByUserId = async (req, res) => {
         : null,
     });
   } catch (err) {
+    console.error("getQuestionsByUserId error:", err);
     return res.status(500).json({ message: "Server error" });
   }
 };
@@ -236,11 +248,7 @@ export const getQuestionsByUserId = async (req, res) => {
 // ===================== GET SINGLE QUESTION BY ID =====================
 export const getQuestionById = async (req, res) => {
   try {
-    const { id } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(400).json({ message: "Invalid post id" });
-    }
+    const { id } = req.validatedData.params;
 
     const question = await Post.findOne({ _id: id, postType: "question" })
       .populate("userid", "name username badges bio profileImage gender")
@@ -262,19 +270,23 @@ export const getQuestionById = async (req, res) => {
       return res.status(404).json({ message: "Question not found" });
     }
 
-    // ── auto_hidden: শুধু মালিক বা admin দেখতে পারবে, অন্যরা 404 ──
-    if (question.moderationStatus === "auto_hidden") {
-      if (!isOwner && !isAdmin) {
-        return res.status(404).json({ message: "Question not found" });
-      }
-    } else if (OWNER_HIDDEN_STATUSES.includes(question.moderationStatus)) {
-      // ── Soft-deleted check ─────────────────────────────────
+    // ── Soft-deleted check ─────────────────────────────────
+    if (OWNER_HIDDEN_STATUSES.includes(question.moderationStatus)) {
       return res.status(200).json({
         isDeleted: true,
         moderationStatus: question.moderationStatus,
         message: "This post has been deleted",
         _id: question._id,
       });
+    }
+
+    // ── auto_hidden / hidden / private: শুধু মালিক বা admin দেখতে পারবে, অন্যরা 404 ──
+    const restricted =
+      ["auto_hidden", "hidden"].includes(question.moderationStatus) ||
+      question.privacy !== "public";
+
+    if (restricted && !isOwner && !isAdmin) {
+      return res.status(404).json({ message: "Question not found" });
     }
 
     // ── Reaction check ────────────────────────────────────
@@ -308,8 +320,11 @@ export const getQuestionById = async (req, res) => {
     // ── মালিক হলে moderation বার্তা ──
     const moderationNotice = isOwner ? buildModerationNotice(question) : null;
 
-    // moderationHistory শুধু admin দেখতে পারবে
-    if (!isAdmin) delete question.moderationHistory;
+    // moderationHistory ও reportCount শুধু admin দেখতে পারবে
+    if (!isAdmin) {
+      delete question.moderationHistory;
+      delete question.reportCount;
+    }
 
     // ── Merge isReacted + isFollowing + moderationNotice ──
     let finalQuestion = {
@@ -330,6 +345,7 @@ export const getQuestionById = async (req, res) => {
 
     res.json(finalQuestion);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    console.error("getQuestionById error:", err);
+    res.status(500).json({ message: "Server error" });
   }
 };

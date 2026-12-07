@@ -17,27 +17,51 @@ import {
 const POPULATE_USER = "name username profileImage badges";
 
 // এই অবস্থায় থাকা question-এ নতুন answer দেওয়া যাবে না
-const BLOCKED_QUESTION_STATUSES = ["deleted", "removed", "auto_hidden"];
+const BLOCKED_QUESTION_STATUSES = [
+  "deleted",
+  "removed",
+  "auto_hidden",
+  "hidden",
+];
+
+// hidden / private question (এবং তার answer) শুধু question-এর মালিক ও admin দেখবে
+const RESTRICTED_QUESTION_STATUSES = ["auto_hidden", "hidden"];
+
+const isRestrictedQuestion = (q) =>
+  RESTRICTED_QUESTION_STATUSES.includes(q.moderationStatus) ||
+  q.privacy !== "public";
+
+const isOwnerOf = (question, viewerId) =>
+  !!viewerId && question.userid.toString() === viewerId.toString();
+
+// Answer model private question-এর উত্তরেও ব্যবহার হয়। তাই এই (public) route গুলো
+// শুধু Post collection-এর question-এর answer ছুঁতে পারবে। না মিললে null
+const findPublicQuestion = (questionId) =>
+  Post.findOne({ _id: questionId, postType: "question" })
+    .select("userid moderationStatus privacy")
+    .lean();
+
+// question দেখা যাবে কিনা (deleted/removed বা অন্যের hidden/private হলে false)
+const canViewQuestion = (question, viewerId, isAdmin = false) => {
+  if (!question) return false;
+  if (["deleted", "removed"].includes(question.moderationStatus)) return false;
+  if (!isRestrictedQuestion(question)) return true;
+  return isAdmin || isOwnerOf(question, viewerId);
+};
 
 // ===================== CREATE ANSWER =====================
 export const createAnswer = async (req, res) => {
   try {
-    const { questionId } = req.params;
+    const { questionId } = req.validatedData.params;
+    const { text } = req.validatedData.body; // trim ও দৈর্ঘ্য (5–10000) যাচাই হয়েছে
     const userId = req.user?.id;
 
     if (!userId) return res.status(401).json({ message: "Login required" });
 
-    if (!mongoose.Types.ObjectId.isValid(questionId)) {
-      return res.status(400).json({ message: "Invalid question ID" });
-    }
-
-    const questionPost = await Post.findOne({
-      _id: questionId,
-      postType: "question",
-    });
+    const questionPost = await findPublicQuestion(questionId);
 
     if (
-      !questionPost ||
+      !canViewQuestion(questionPost, userId) ||
       BLOCKED_QUESTION_STATUSES.includes(questionPost.moderationStatus)
     ) {
       return res.status(404).json({
@@ -53,23 +77,6 @@ export const createAnswer = async (req, res) => {
       });
     }
 
-    const { text } = req.body;
-    const trimmed = text?.trim();
-
-    if (!trimmed) {
-      return res.status(400).json({ message: "Answer text is required" });
-    }
-    if (trimmed.length < 5) {
-      return res
-        .status(400)
-        .json({ message: "Answer must be at least 5 characters" });
-    }
-    if (trimmed.length > 10000) {
-      return res
-        .status(400)
-        .json({ message: "Answer cannot exceed 10000 characters" });
-    }
-
     // active (delete হয়নি) answer থাকলে নতুন দেওয়া যাবে না
     const existing = await Answer.findOne({
       questionId,
@@ -83,7 +90,7 @@ export const createAnswer = async (req, res) => {
     }
 
     // ── ধাপ ১: Local filter (API call ছাড়া, তাৎক্ষণিক) ──
-    const local = checkBadText(trimmed);
+    const local = checkBadText(text);
 
     // আগে delete করা answer থাকলে সেটাকেই নতুন করে চালু করা হবে
     const deletedAnswer = await Answer.findOne({
@@ -95,7 +102,7 @@ export const createAnswer = async (req, res) => {
     let answer;
 
     if (deletedAnswer) {
-      deletedAnswer.text = trimmed;
+      deletedAnswer.text = text;
       deletedAnswer.isDeleted = false;
       deletedAnswer.isBestAnswer = false;
       deletedAnswer.upvotes = [];
@@ -114,7 +121,7 @@ export const createAnswer = async (req, res) => {
       await deletedAnswer.save();
       answer = deletedAnswer;
     } else {
-      const answerData = { questionId, userId, text: trimmed };
+      const answerData = { questionId, userId, text };
 
       // Local filter কিছু পেলে সরাসরি auto_hidden, Gemini call হবে না
       if (local.flagged) {
@@ -131,7 +138,7 @@ export const createAnswer = async (req, res) => {
 
     // ── ধাপ ২: save-এর পরে background-এ Gemini দিয়ে যাচাই ──
     if (!local.flagged) {
-      moderateAnswerInBackground(answer._id, trimmed);
+      moderateAnswerInBackground(answer._id, text);
     }
 
     return res.status(201).json({
@@ -158,16 +165,9 @@ export const createAnswer = async (req, res) => {
 // ===================== GET ALL ANSWERS FOR A QUESTION =====================
 export const getAnswersByQuestion = async (req, res) => {
   try {
-    const { questionId } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(questionId)) {
-      return res.status(400).json({ message: "Invalid question ID" });
-    }
-
-    const limit = parseInt(req.query.limit) || 10;
-    const cursor = req.query.cursor
-      ? new mongoose.Types.ObjectId(req.query.cursor)
-      : null;
+    const { questionId } = req.validatedData.params;
+    // limit 1–50 (ডিফল্ট 10), cursor = সঠিক ObjectId (না-ও থাকতে পারে)
+    const { limit, cursor } = req.validatedData.query;
 
     const viewerId = req.user?.id || null;
     const isAdmin = req.user?.role === "admin";
@@ -175,26 +175,26 @@ export const getAnswersByQuestion = async (req, res) => {
     // ── Block: viewer-এর সাথে দুই দিকের blocked user ──
     const blockedIds = await getBlockedUserIds(viewerId);
 
-    const questionPost = await Post.findById(questionId)
-      .select("userid moderationStatus")
-      .lean();
+    // private question-এর উত্তর এই route দিয়ে পাওয়া যাবে না (সেগুলোর জন্য /private-answers)
+    const questionPost = await findPublicQuestion(questionId);
+    if (!questionPost) {
+      return res.status(404).json({ message: "Question not found" });
+    }
 
-    if (questionPost) {
-      const questionOwnerId = questionPost.userid.toString();
+    // প্রশ্নকারী blocked হলে পুরো question লুকানো
+    if (
+      blockedIds.some((b) => b.toString() === questionPost.userid.toString())
+    ) {
+      return res.status(404).json({ message: "Question not found" });
+    }
 
-      // প্রশ্নকারী blocked হলে পুরো question লুকানো
-      if (blockedIds.some((b) => b.toString() === questionOwnerId)) {
-        return res.status(404).json({ message: "Question not found" });
-      }
-
-      // question auto_hidden হলে শুধু মালিক বা admin দেখবে
-      if (questionPost.moderationStatus === "auto_hidden") {
-        const isQuestionOwner =
-          !!viewerId && questionOwnerId === viewerId.toString();
-        if (!isQuestionOwner && !isAdmin) {
-          return res.status(404).json({ message: "Question not found" });
-        }
-      }
+    // hidden / private question শুধু মালিক বা admin দেখবে
+    if (
+      isRestrictedQuestion(questionPost) &&
+      !isOwnerOf(questionPost, viewerId) &&
+      !isAdmin
+    ) {
+      return res.status(404).json({ message: "Question not found" });
     }
 
     const blockFilter =
@@ -210,7 +210,11 @@ export const getAnswersByQuestion = async (req, res) => {
       ...visibleFilter,
     };
 
-    if (cursor) matchQuery._id = { $lt: cursor };
+    // best answer সবসময় প্রথম page-এ আসে। পরের page-এ আবার এলে সেটা দুইবার দেখাত
+    if (cursor) {
+      matchQuery._id = { $lt: cursor };
+      matchQuery.isBestAnswer = { $ne: true };
+    }
 
     const answers = await Answer.find(matchQuery)
       .populate("userId", POPULATE_USER)
@@ -252,11 +256,7 @@ export const getAnswersByQuestion = async (req, res) => {
 // ===================== GET SINGLE ANSWER =====================
 export const getAnswerById = async (req, res) => {
   try {
-    const { answerId } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(answerId)) {
-      return res.status(400).json({ message: "Invalid answer ID" });
-    }
+    const { answerId } = req.validatedData.params;
 
     const answer = await Answer.findOne({
       _id: answerId,
@@ -265,6 +265,12 @@ export const getAnswerById = async (req, res) => {
 
     if (!answer) return res.status(404).json({ message: "Answer not found" });
 
+    // private question-এর উত্তর এই route দিয়ে পাওয়া যাবে না
+    const questionPost = await findPublicQuestion(answer.questionId);
+    if (!questionPost) {
+      return res.status(404).json({ message: "Answer not found" });
+    }
+
     const viewerId = req.user?.id || null;
     const isAdmin = req.user?.role === "admin";
     const isAuthor =
@@ -272,6 +278,16 @@ export const getAnswerById = async (req, res) => {
 
     // ── auto_hidden: শুধু যে লিখেছে বা admin দেখতে পারবে ──
     if (answer.moderationStatus === "auto_hidden" && !isAuthor && !isAdmin) {
+      return res.status(404).json({ message: "Answer not found" });
+    }
+
+    // ── hidden / private question: মালিক, answer-এর লেখক বা admin ছাড়া 404 ──
+    if (
+      isRestrictedQuestion(questionPost) &&
+      !isOwnerOf(questionPost, viewerId) &&
+      !isAuthor &&
+      !isAdmin
+    ) {
       return res.status(404).json({ message: "Answer not found" });
     }
 
@@ -295,14 +311,11 @@ export const getAnswerById = async (req, res) => {
 // ===================== UPDATE ANSWER =====================
 export const updateAnswer = async (req, res) => {
   try {
-    const { answerId } = req.params;
+    const { answerId } = req.validatedData.params;
+    const { text: trimmed } = req.validatedData.body; // trim ও দৈর্ঘ্য যাচাই হয়েছে
     const userId = req.user?.id;
 
     if (!userId) return res.status(401).json({ message: "Login required" });
-
-    if (!mongoose.Types.ObjectId.isValid(answerId)) {
-      return res.status(400).json({ message: "Invalid answer ID" });
-    }
 
     const answer = await Answer.findOne({ _id: answerId, isDeleted: false });
     if (!answer) return res.status(404).json({ message: "Answer not found" });
@@ -313,21 +326,13 @@ export const updateAnswer = async (req, res) => {
         .json({ message: "You can only edit your own answers" });
     }
 
-    const { text } = req.body;
-    const trimmed = text?.trim();
-
-    if (!trimmed) {
-      return res.status(400).json({ message: "Answer text is required" });
-    }
-    if (trimmed.length < 5) {
-      return res
-        .status(400)
-        .json({ message: "Answer must be at least 5 characters" });
-    }
-    if (trimmed.length > 10000) {
-      return res
-        .status(400)
-        .json({ message: "Answer cannot exceed 10000 characters" });
+    // private question-এর উত্তর শুধু /private-answers দিয়ে edit হবে
+    const isPublicQuestion = await Post.exists({
+      _id: answer.questionId,
+      postType: "question",
+    });
+    if (!isPublicQuestion) {
+      return res.status(404).json({ message: "Answer not found" });
     }
 
     // ── Moderation: শুধু text বদলালে চেক ──
@@ -366,14 +371,10 @@ export const updateAnswer = async (req, res) => {
 // ===================== DELETE ANSWER (Soft Delete) =====================
 export const deleteAnswer = async (req, res) => {
   try {
-    const { answerId } = req.params;
+    const { answerId } = req.validatedData.params;
     const userId = req.user?.id;
 
     if (!userId) return res.status(401).json({ message: "Login required" });
-
-    if (!mongoose.Types.ObjectId.isValid(answerId)) {
-      return res.status(400).json({ message: "Invalid answer ID" });
-    }
 
     const answer = await Answer.findOne({ _id: answerId, isDeleted: false });
     if (!answer) return res.status(404).json({ message: "Answer not found" });
@@ -382,6 +383,16 @@ export const deleteAnswer = async (req, res) => {
       return res
         .status(403)
         .json({ message: "You can only delete your own answers" });
+    }
+
+    // private question-এর উত্তর এখানে মুছলে প্রশ্নের status "answered" থেকে যেত।
+    // সেগুলো /private-answers দিয়েই মুছতে হবে
+    const isPublicQuestion = await Post.exists({
+      _id: answer.questionId,
+      postType: "question",
+    });
+    if (!isPublicQuestion) {
+      return res.status(404).json({ message: "Answer not found" });
     }
 
     answer.isDeleted = true;
@@ -400,14 +411,10 @@ export const deleteAnswer = async (req, res) => {
 // ===================== MARK AS BEST ANSWER =====================
 export const markBestAnswer = async (req, res) => {
   try {
-    const { answerId } = req.params;
+    const { answerId } = req.validatedData.params;
     const userId = req.user?.id;
 
     if (!userId) return res.status(401).json({ message: "Login required" });
-
-    if (!mongoose.Types.ObjectId.isValid(answerId)) {
-      return res.status(400).json({ message: "Invalid answer ID" });
-    }
 
     const answer = await Answer.findOne({ _id: answerId, isDeleted: false });
     if (!answer) return res.status(404).json({ message: "Answer not found" });
@@ -418,7 +425,7 @@ export const markBestAnswer = async (req, res) => {
     }
 
     const questionPost = await Post.findById(answer.questionId);
-    if (!questionPost) {
+    if (!questionPost || questionPost.postType !== "question") {
       return res.status(404).json({ message: "Question post not found" });
     }
 
@@ -457,27 +464,23 @@ export const markBestAnswer = async (req, res) => {
 // ===================== VOTE ANSWER =====================
 export const voteAnswer = async (req, res) => {
   try {
-    const { answerId } = req.params;
-    const { voteType } = req.body;
+    const { answerId } = req.validatedData.params;
+    const { voteType } = req.validatedData.body; // শুধু "upvote" বা "downvote"
     const userId = req.user?.id;
 
     if (!userId) return res.status(401).json({ message: "Login required" });
-
-    if (!["upvote", "downvote"].includes(voteType)) {
-      return res
-        .status(400)
-        .json({ message: "voteType must be 'upvote' or 'downvote'" });
-    }
-
-    if (!mongoose.Types.ObjectId.isValid(answerId)) {
-      return res.status(400).json({ message: "Invalid answer ID" });
-    }
 
     const answer = await Answer.findOne({ _id: answerId, isDeleted: false });
     if (!answer) return res.status(404).json({ message: "Answer not found" });
 
     // hidden answer-এ vote করা যাবে না
     if (answer.moderationStatus === "auto_hidden") {
+      return res.status(404).json({ message: "Answer not found" });
+    }
+
+    // private question-এর উত্তরে বা দেখা যায় না এমন question-এ vote করা যাবে না
+    const questionPost = await findPublicQuestion(answer.questionId);
+    if (!canViewQuestion(questionPost, userId)) {
       return res.status(404).json({ message: "Answer not found" });
     }
 
@@ -539,10 +542,7 @@ export const getMyAnswers = async (req, res) => {
 
     if (!userId) return res.status(401).json({ message: "Login required" });
 
-    const limit = parseInt(req.query.limit) || 10;
-    const cursor = req.query.cursor
-      ? new mongoose.Types.ObjectId(req.query.cursor)
-      : null;
+    const { limit, cursor } = req.validatedData.query;
 
     const blockedIds = await getBlockedUserIds(userId);
     const blockedSet = new Set(blockedIds.map((b) => b.toString()));
@@ -593,13 +593,21 @@ export const getMyAnswers = async (req, res) => {
 // ===================== GET ANSWER COUNT =====================
 export const getAnswerCount = async (req, res) => {
   try {
-    const { questionId } = req.params;
-
-    if (!mongoose.Types.ObjectId.isValid(questionId)) {
-      return res.status(400).json({ message: "Invalid question ID" });
-    }
+    const { questionId } = req.validatedData.params;
 
     const viewerId = req.user?.id || null;
+    const isAdmin = req.user?.role === "admin";
+
+    // private question-এর count এই route দিয়ে পাওয়া যাবে না
+    const questionPost = await findPublicQuestion(questionId);
+    if (
+      !questionPost ||
+      (isRestrictedQuestion(questionPost) &&
+        !isOwnerOf(questionPost, viewerId) &&
+        !isAdmin)
+    ) {
+      return res.status(404).json({ message: "Question not found" });
+    }
 
     // list-এর সাথে count মেলাতে blocked user-এর আর hidden answer বাদ
     const blockedIds = await getBlockedUserIds(viewerId);
