@@ -142,3 +142,6 @@ export const getPostsByUserIdSchema = {
     ),
   }),
 };
+
+// GET /posts?cursor=&limit=
+export const getPostsSchema = { query: dateCursorQuery };

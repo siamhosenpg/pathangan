@@ -1,13 +1,7 @@
 import multer from "multer";
 import { CloudinaryStorage } from "multer-storage-cloudinary";
 import cloudinary from "../config/cloudinary.js";
-
-// username-এ / \ ? & # % < > বা .. থাকলে Cloudinary-র folder path ভেঙে যেতে পারে
-const safeFolderName = (name) =>
-  String(name || "unknown")
-    .replace(/[\/\\?&#%<>]/g, "_")
-    .replace(/\.\./g, "_")
-    .slice(0, 60) || "unknown";
+import { safeFolderName } from "../utils/safeFolderName.js";
 
 const imageStorage = new CloudinaryStorage({
   cloudinary,

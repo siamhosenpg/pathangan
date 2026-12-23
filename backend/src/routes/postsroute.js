@@ -16,6 +16,7 @@ import { recordView } from "../controllers/post/viewController.js";
 import { protect } from "../middleware/auth.js";
 import { validate } from "../middleware/validate.js";
 import {
+  getPostsSchema,
   postIdSchema,
   userPostCountSchema,
   getPostsByUserIdSchema,
@@ -28,7 +29,7 @@ import {
 const router = express.Router();
 
 // ✅ Static routes আগে
-router.get("/", optionalProtect, getPosts);
+router.get("/", optionalProtect, validate(getPostsSchema), getPosts);
 router.get(
   "/user/:userid/count",
   optionalProtect,

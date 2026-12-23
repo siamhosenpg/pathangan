@@ -50,7 +50,16 @@ const verifyToken = (token) => {
 // token ঠিক থাকলেও account-এর বর্তমান অবস্থা আর role সবসময় DB থেকে নেওয়া হয়।
 // database সমস্যা হলে throw করে, caller সেটা আলাদাভাবে সামলায়
 const loadAccount = (userId) =>
-  User.findById(userId).select("accountStatus role username").lean();
+  User.findById(userId)
+    .select("accountStatus role username security.lastPasswordChange")
+    .lean();
+
+// পাসওয়ার্ড রিসেটের আগে বানানো token কি না (রিসেটের পর পুরনো সব token অচল)
+const issuedBeforePasswordChange = (decoded, account) => {
+  const changedAt = account.security?.lastPasswordChange;
+  if (!changedAt || !decoded.iat) return false;
+  return decoded.iat < Math.floor(new Date(changedAt).getTime() / 1000);
+};
 
 const toRequestUser = (decoded, account) => ({
   id: String(decoded.id),
@@ -92,6 +101,13 @@ export async function protect(req, res, next) {
     return res.status(401).json({ message: "Your account is not active" });
   }
 
+  // পাসওয়ার্ড রিসেট হয়ে গেছে: পুরনো session বাতিল, আবার login করতে হবে
+  if (issuedBeforePasswordChange(decoded, account)) {
+    return res
+      .status(401)
+      .json({ message: "Session expired, please log in again" });
+  }
+
   req.user = toRequestUser(decoded, account);
   next();
 }
@@ -110,7 +126,11 @@ export async function optionalAuth(req, res, next) {
 
   try {
     const account = await loadAccount(decoded.id);
-    if (account && ACTIVE_ACCOUNT_STATUSES.includes(account.accountStatus)) {
+    if (
+      account &&
+      ACTIVE_ACCOUNT_STATUSES.includes(account.accountStatus) &&
+      !issuedBeforePasswordChange(decoded, account)
+    ) {
       req.user = toRequestUser(decoded, account);
     }
   } catch (err) {

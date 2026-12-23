@@ -68,6 +68,11 @@ const UserSchema = new Schema(
       enum: ["local", "google", "both"],
       default: "local",
     },
+
+    // ইচ্ছা করে default দেওয়া হয়নি: পুরনো user-দের field-টাই নেই (undefined),
+    // নতুন register-এ false, ভেরিফাই বা Google হলে true
+    emailVerified: { type: Boolean },
+
     password: {
       type: String,
       required: function () {

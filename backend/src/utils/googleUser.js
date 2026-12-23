@@ -31,7 +31,16 @@ export const findOrCreateGoogleUser = async ({
   // ১) এই Google পরিচয় আগে থেকেই কোনো account-এ যুক্ত থাকলে সেটাই
   //    (Google-এ ইমেইল বদলালেও একই account, দ্বিতীয় account খুলবে না)
   let user = await User.findOne({ googleId });
-  if (user) return user;
+  if (user) {
+    if (user.emailVerified !== true) {
+      await User.updateOne(
+        { _id: user._id },
+        { $set: { emailVerified: true } },
+      );
+      user.emailVerified = true;
+    }
+    return user;
+  }
 
   // ২) একই ইমেইলের account থাকলে googleId যুক্ত করা
   user = await User.findOne({ email: emailLower });
@@ -40,10 +49,36 @@ export const findOrCreateGoogleUser = async ({
     if (user.googleId && user.googleId !== googleId) return null;
 
     if (!user.googleId) {
-      user.googleId = googleId;
-      user.provider = user.provider === "local" ? "both" : "google";
-      if (!user.profileImage && photo) user.profileImage = photo;
-      await user.save();
+      // emailVerified === false মানে ভেরিফাই-না-হওয়া pending account। অন্য কেউ আগে থেকে
+      // এই ইমেইলে পাসওয়ার্ড বসিয়ে রাখতে পারে। Google প্রমাণ করছে ইমেইলের মালিক এই ব্যক্তি,
+      // তাই সেই পাসওয়ার্ড মুছে account শুধু Google-এর করে দেওয়া হয়।
+      // (পুরনো user-দের field নেই, তারা ভেরিফাইড ধরা হয়, পাসওয়ার্ড থাকে)
+      const isPending = user.emailVerified === false;
+
+      const update = {
+        $set: {
+          googleId,
+          emailVerified: true,
+          provider: isPending
+            ? "google"
+            : user.provider === "local"
+              ? "both"
+              : "google",
+        },
+      };
+      if (isPending) update.$unset = { password: 1 };
+      if (!user.profileImage && photo) update.$set.profileImage = photo;
+
+      await User.updateOne({ _id: user._id }, update);
+      return User.findById(user._id);
+    }
+
+    if (user.emailVerified !== true) {
+      await User.updateOne(
+        { _id: user._id },
+        { $set: { emailVerified: true } },
+      );
+      user.emailVerified = true;
     }
     return user;
   }
@@ -60,6 +95,7 @@ export const findOrCreateGoogleUser = async ({
         googleId,
         profileImage: photo || "",
         provider: "google",
+        emailVerified: true,
       });
     } catch (err) {
       if (err.code !== 11000) throw err;

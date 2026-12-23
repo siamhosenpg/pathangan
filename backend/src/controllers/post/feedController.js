@@ -3,14 +3,13 @@ import Reaction from "../../models/reactionModel.js";
 import Follow from "../../models/followModel.js";
 import { attachAnswerPreviews } from "../../helpers/attachAnswerPreviews.js";
 import { getBlockedUserIds } from "../../helpers/blockHelper.js";
+import { attachModerationNotice } from "../../helpers/moderation/moderationNotice.js";
 
 // ===================== GET ALL POSTS (cursor-based, N+1 fixed) =====================
 export const getPosts = async (req, res) => {
   try {
-    const limit = Math.min(parseInt(req.query.limit) || 10, 50);
-
-    let cursor = req.query.cursor ? new Date(req.query.cursor) : null;
-    if (cursor && Number.isNaN(cursor.getTime())) cursor = null;
+    // getPostsSchema আগেই যাচাই করেছে: limit 1–50 (ডিফল্ট 10), cursor = সঠিক Date (না-ও থাকতে পারে)
+    const { limit, cursor } = req.validatedData.query;
 
     const userId = req.user?.id || null;
 
@@ -75,9 +74,10 @@ export const getPosts = async (req, res) => {
     }
 
     // ── Final merge: isReacted + isFollowing ──
+    // attachModerationNotice: moderationHistory, reportCount ও অন্য ভেতরের field সরিয়ে দেয়
     let finalPosts = posts.map((post) => {
       const merged = {
-        ...post,
+        ...attachModerationNotice(post, false),
         isReacted: reactedSet.has(post._id.toString()),
       };
 
@@ -88,19 +88,15 @@ export const getPosts = async (req, res) => {
         };
       }
 
-      // এই তথ্য সাধারণ ইউজারের কাছে যাবে না
-      delete merged.moderationHistory;
-      delete merged.reportCount;
-
       return merged;
     });
 
-    // ── Answer preview merge — শুধু question type post এর জন্য ──
+    // ── Answer preview merge: শুধু question type post এর জন্য ──
     finalPosts = await attachAnswerPreviews(finalPosts, blockedIds);
 
     res.json({ posts: finalPosts, nextCursor });
   } catch (err) {
     console.error("Get posts error:", err);
-    res.status(500).json({ message: err.message });
+    res.status(500).json({ message: "Server error" });
   }
 };

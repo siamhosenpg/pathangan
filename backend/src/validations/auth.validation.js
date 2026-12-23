@@ -31,3 +31,35 @@ export const loginSchema = {
     })
     .strict(),
 };
+
+// ৬ অঙ্কের কোড। string হিসেবেই পাঠাতে হবে (শুরুর 0 হারিয়ে না যায়)
+const otpCode = z
+  .string({ error: "Enter the 6-digit code" })
+  .trim()
+  .regex(/^\d{6}$/, "Enter the 6-digit code");
+
+// POST /auth/verify-email
+export const verifyEmailSchema = {
+  body: z.object({ email: emailSchema, code: otpCode }).strict(),
+};
+
+// POST /auth/resend-verification
+export const resendVerificationSchema = {
+  body: z.object({ email: emailSchema }).strict(),
+};
+
+// POST /auth/forgot-password
+export const forgotPasswordSchema = {
+  body: z.object({ email: emailSchema }).strict(),
+};
+
+// POST /auth/reset-password
+export const resetPasswordSchema = {
+  body: z
+    .object({
+      email: emailSchema,
+      code: otpCode,
+      newPassword: passwordSchema,
+    })
+    .strict(),
+};

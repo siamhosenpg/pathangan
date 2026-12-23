@@ -28,6 +28,7 @@ const PUBLIC_FIELDS = [
 // শুধু account-এর মালিক নিজে দেখবে
 const OWNER_ONLY_FIELDS = [
   "email",
+  "emailVerified",
   "phone",
   "dateOfBirth",
   "provider",

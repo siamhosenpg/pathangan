@@ -1,5 +1,7 @@
 import sharp from "sharp";
 import { v2 as cloudinary } from "cloudinary";
+import "../config/cloudinary.js"; // Cloudinary-র key/secret সেট হয়েছে কিনা নিশ্চিত করে
+import { safeFolderName } from "./safeFolderName.js";
 
 // ── HLS সেটিং ──
 // HLS হলে ভিডিও টুকরো টুকরো হয়ে আসে, তাই পুরো ফাইল নামার অপেক্ষা করতে হয় না
@@ -12,6 +14,9 @@ const HLS_PROFILE = "hd";
 // আপনার hosting-এ request timeout নিয়ে সমস্যা হলে এটা true করুন
 const HLS_EAGER_ASYNC = false;
 
+// ছবি খুলে সর্বোচ্চ এত পিক্সেল (decompression bomb ঠেকাতে)। 48MP ফোনের ছবিও (~49MP) চলে
+const MAX_INPUT_PIXELS = 60_000_000;
+
 /**
  * @param {Express.Multer.File} file - multer memoryStorage file
  * @param {Object} options
@@ -23,17 +28,28 @@ export const uploadMedia = async (file, options = {}) => {
   const { baseFolder = "posts", username } = options;
 
   // username দিলে সেই ইউজারের নিজস্ব sub-folder এ যাবে, না দিলে আগের মতো একটাই folder
-  const folder = username ? `${baseFolder}/${username}` : baseFolder;
+  const folder = username
+    ? `${baseFolder}/${safeFolderName(username)}`
+    : baseFolder;
 
   // course ইত্যাদির player HLS সামলাতে পারবে কি না জানা নেই, তাই ডিফল্টে শুধু posts-এ চালু
   const useHls = options.hls ?? baseFolder === "posts";
 
   if (file.mimetype.startsWith("image/")) {
-    const image = sharp(file.buffer, { failOnError: false });
+    const image = sharp(file.buffer, {
+      failOnError: false,
+      limitInputPixels: MAX_INPUT_PIXELS,
+    });
     const meta = await image.metadata();
     let buffer = file.buffer;
+
+    // EXIF থাকলে (যেমন ফোনের GPS লোকেশন) আবার তৈরি করা হয়, নইলে ওটা ছবির সাথে থেকে যেত
     const shouldCompress =
-      meta.size > 400 * 1024 || meta.width > 1080 || meta.format !== "webp";
+      meta.size > 400 * 1024 ||
+      meta.width > 1080 ||
+      meta.format !== "webp" ||
+      !!meta.exif;
+
     if (shouldCompress) {
       let webpQuality = 80;
       if (meta.size > 2 * 1024 * 1024) webpQuality = 75;

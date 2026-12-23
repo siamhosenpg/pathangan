@@ -113,6 +113,15 @@ const searchLimiter = rateLimit({
   message: { message: "Too many searches, please slow down." },
 });
 
+// OTP-র রুটগুলোতে: কোড আন্দাজ করা ও ইমেইল স্প্যাম ঠেকাতে
+const otpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: process.env.NODE_ENV === "production" ? 20 : 200,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: "Too many attempts, please try again later." },
+});
+
 app.use(passport.initialize());
 // সব রুটে generalLimiter গ্লোবালি লাগানো
 app.use(generalLimiter);
@@ -123,6 +132,10 @@ app.use(generalLimiter);
 // authLimiter আগে রেজিস্টার করতে হবে authRoutes এর আগে
 app.use("/auth/login", authLimiter);
 app.use("/auth/register", authLimiter);
+app.use("/auth/verify-email", otpLimiter);
+app.use("/auth/resend-verification", otpLimiter);
+app.use("/auth/forgot-password", otpLimiter);
+app.use("/auth/reset-password", otpLimiter);
 app.use("/googleauth/google/mobile", authLimiter); // নতুন
 app.use("/search", searchLimiter); // নতুন
 app.use("/feed", feedRoutes);
