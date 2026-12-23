@@ -8,6 +8,11 @@ import {
   toPublicUser,
   toOwnerUser,
 } from "../helpers/serializer/userSerializer.js";
+import {
+  setSessionPushToken,
+  clearSessionPushToken,
+  revokeAllSessions,
+} from "../services/sessionService.js";
 
 const DEFAULT_ACTIVITY_STATS = {
   totalRating: 0,
@@ -20,26 +25,21 @@ const DEFAULT_ACTIVITY_STATS = {
   totalFollowing: 0,
 };
 
-// আসল error server log-এ থাকবে, client-এ শুধু সাধারণ বার্তা যাবে
 const serverError = (res, label, err, message = "Server error") => {
   console.error(`${label} error:`, err);
   return res.status(500).json({ message });
 };
 
-// ===================== প্রোফাইলের response বানানো (দুই function-ই এটা ব্যবহার করে) =====================
-// মালিক হলে নিজের বাড়তি তথ্যসহ, অন্য কেউ হলে শুধু public field
 const buildProfileResponse = async (myId, user) => {
   const isOwner = !!myId && myId.toString() === user._id.toString();
 
   if (myId && !isOwner) {
     const relation = await getBlockRelation(myId, user._id);
 
-    // সে আমাকে block করেছে → 404 (block-এর তথ্য leak হবে না)
     if (relation.blockedMe) {
       return { status: 404, body: { message: "User not found" } };
     }
 
-    // আমি তাকে block করেছি → শুধু minimal info, যাতে Unblock বাটন দেখানো যায়
     if (relation.blockedByMe) {
       return {
         status: 200,
@@ -67,7 +67,6 @@ const buildProfileResponse = async (myId, user) => {
 // ===================== GET ALL USERS =====================
 export const getUsers = async (req, res) => {
   try {
-    // getUsersSchema আগেই যাচাই করেছে: page >= 1, limit 1–50 (ডিফল্ট 10)
     const { page, limit } = req.validatedData.query;
 
     const blockedIds = await getBlockedUserIds(req.user?.id);
@@ -76,7 +75,7 @@ export const getUsers = async (req, res) => {
       accountStatus: { $nin: ["deleted", "banned", "deactivated"] },
       ...(blockedIds.length > 0 && { _id: { $nin: blockedIds } }),
     })
-      .select(PUBLIC_USER_SELECT) // শুধু public field, ইমেইল/token ইত্যাদি নয়
+      .select(PUBLIC_USER_SELECT)
       .sort({ _id: 1 })
       .skip((page - 1) * limit)
       .limit(limit)
@@ -89,9 +88,6 @@ export const getUsers = async (req, res) => {
 };
 
 // ===================== GET SINGLE USER BY USERID =====================
-// নোট: এই function এখন কোনো route-এ লাগানো নেই।
-// route-এ লাগালে validate({ params: z.object({ userid: numericId }) }) যোগ করে
-// req.validatedData.params.userid ব্যবহার করবেন।
 export const getUserById = async (req, res) => {
   try {
     const userid = Number(req.params.userid);
@@ -115,7 +111,6 @@ export const getUserById = async (req, res) => {
 // ===================== GET USER BY USERNAME =====================
 export const getUserByUsername = async (req, res) => {
   try {
-    // validate middleware আগেই যাচাই + trim করে দিয়েছে
     const { username } = req.validatedData.params;
 
     const user = await User.findOne({
@@ -137,7 +132,7 @@ export const getUserByUsername = async (req, res) => {
 // ===================== UPDATE USER =====================
 export const updateUser = async (req, res) => {
   try {
-    const { userid } = req.validatedData.params; // schema আগেই number বানিয়ে দিয়েছে
+    const { userid } = req.validatedData.params;
     const loggedInUserId = req.user.id;
 
     const user = await User.findOne({
@@ -153,15 +148,9 @@ export const updateUser = async (req, res) => {
         .json({ message: "You can only edit your own profile" });
     }
 
-    // .strict() থাকায় শুধু অনুমোদিত field-ই এখানে আসবে
-    // work / educations আগেই JSON parse হয়ে array হয়ে গেছে
-    const { password, ...updateData } = req.validatedData.body;
-
-    // খালি string ("") এলে পাসওয়ার্ড বদলাবে না
-    if (password) {
-      const salt = await bcrypt.genSalt(10);
-      updateData.password = await bcrypt.hash(password, salt);
-    }
+    // password এখানে বদলানো যায় না, /auth/change-password ব্যবহার হবে
+    const updateData = { ...req.validatedData.body };
+    delete updateData.password;
 
     if (req.files) {
       if (req.files.profileImage) {
@@ -182,13 +171,12 @@ export const updateUser = async (req, res) => {
       user._id,
       { $set: updateData },
       { new: true },
-    ).select(OWNER_USER_SELECT); // moderationHistory, pushToken ইত্যাদি মালিকের কাছেও যাবে না
+    ).select(OWNER_USER_SELECT);
 
     res
       .status(200)
       .json({ message: "User updated successfully", user: updatedUser });
   } catch (err) {
-    // username আগে থেকেই অন্য কেউ নিয়ে থাকলে (unique index)
     if (err.code === 11000 && err.keyPattern?.username) {
       return res.status(409).json({ message: "Username is already taken" });
     }
@@ -196,11 +184,7 @@ export const updateUser = async (req, res) => {
   }
 };
 
-// ===================== SOFT DELETE USER (owner নিজে, পাসওয়ার্ড দিয়ে) =====================
-// Body:
-//   - পাসওয়ার্ড আছে এমন account → { password }
-//   - শুধু Google দিয়ে খোলা account (পাসওয়ার্ড নেই) → { confirmText: "<নিজের username>" }
-// নোট: ভুল পাসওয়ার্ডে 401 দেওয়া যাবে না, কারণ app 401 পেলে user কে logout করে দেয়
+// ===================== SOFT DELETE USER =====================
 export const deleteUser = async (req, res) => {
   try {
     const { userid } = req.validatedData.params;
@@ -213,15 +197,12 @@ export const deleteUser = async (req, res) => {
 
     if (!user) return res.status(404).json({ message: "User not found" });
 
-    // শুধু নিজের account delete করতে পারবে (admin ও অন্যের account পারবে না)
     if (user._id.toString() !== loggedInUserId) {
       return res
         .status(403)
         .json({ message: "You can only delete your own account" });
     }
 
-    // ── পরিচয় নিশ্চিত করা ──
-    // body-র format schema যাচাই করেছে; কোন field লাগবে তা account-এর ধরনের উপর নির্ভর করে
     const { password, confirmText } = req.validatedData.body;
 
     if (user.password) {
@@ -233,7 +214,6 @@ export const deleteUser = async (req, res) => {
         return res.status(400).json({ message: "পাসওয়ার্ড ভুল হয়েছে" });
       }
     } else {
-      // confirmText schema-তে আগেই trim হয়েছে
       if (!confirmText || confirmText !== user.username) {
         return res
           .status(400)
@@ -247,7 +227,7 @@ export const deleteUser = async (req, res) => {
         deletedAt: new Date(),
         deletedBy: user._id,
       },
-      $unset: { pushToken: 1 }, // ডিলিট account এ আর notification যাবে না
+      $unset: { pushToken: 1 },
       $push: {
         moderationHistory: {
           status: "deleted",
@@ -258,7 +238,8 @@ export const deleteUser = async (req, res) => {
       },
     });
 
-    // web এর cookie থাকলে মুছে দাও
+    await revokeAllSessions(user._id, "account_deleted");
+
     res.clearCookie("token", {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
@@ -272,40 +253,30 @@ export const deleteUser = async (req, res) => {
   }
 };
 
-// POST /api/users/push-token
+// POST /users/push-token
 export const savePushToken = async (req, res) => {
   try {
-    // Expo token-এর format schema (pushTokenSchema) আগেই যাচাই করেছে
     const { pushToken } = req.validatedData.body;
-
-    // এই token অন্য কোনো user-এর কাছে থাকলে সরাও (account switch case)
-    await User.updateMany(
-      { pushToken, _id: { $ne: req.user.id } },
-      { $unset: { pushToken: 1 } },
-    );
-
-    await User.findByIdAndUpdate(req.user.id, { pushToken });
-
+    await setSessionPushToken(req.user.id, req.user.sid, pushToken);
     return res.status(200).json({ message: "Push token saved" });
   } catch (err) {
     return serverError(res, "savePushToken", err);
   }
 };
 
-// DELETE /api/users/push-token  (logout-er somoy)
+// DELETE /users/push-token
 export const removePushToken = async (req, res) => {
   try {
-    await User.findByIdAndUpdate(req.user.id, { $unset: { pushToken: 1 } });
+    await clearSessionPushToken(req.user.id, req.user.sid);
     return res.status(200).json({ message: "Push token removed" });
   } catch (err) {
     return serverError(res, "removePushToken", err);
   }
 };
 
-// POST /api/users/accept-terms
+// POST /users/accept-terms
 export const acceptTerms = async (req, res) => {
   try {
-    // agreed === true কিনা, তা acceptTermsSchema আগেই যাচাই করেছে
     await User.findByIdAndUpdate(req.user.id, {
       $set: {
         terms: {

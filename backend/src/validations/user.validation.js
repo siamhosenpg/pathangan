@@ -1,14 +1,7 @@
 import { z } from "zod";
 import { Expo } from "expo-server-sdk";
-import {
-  numericId,
-  objectId,
-  passwordSchema,
-  pageQuery,
-  idCursorQuery,
-} from "./common.js";
+import { numericId, objectId, pageQuery, idCursorQuery } from "./common.js";
 
-// ── FormData-তে work/educations JSON string হিসেবে আসে, তাই আগে parse করে নিই ──
 const jsonArray = (itemSchema, label) =>
   z.preprocess(
     (val) => {
@@ -16,7 +9,7 @@ const jsonArray = (itemSchema, label) =>
       try {
         return JSON.parse(val);
       } catch {
-        return null; // নিচের z.array fail করবে → "ডেটা সঠিক নয়"
+        return null;
       }
     },
     z
@@ -26,7 +19,7 @@ const jsonArray = (itemSchema, label) =>
 
 const workItemSchema = z
   .object({
-    _id: objectId.optional(), // Mongoose subdocument-এর _id
+    _id: objectId.optional(),
     industry: z.string().trim().max(100).optional(),
     position: z.string().trim().max(100).optional(),
     duration: z.string().trim().max(50).optional(),
@@ -44,14 +37,12 @@ const educationItemSchema = z
   })
   .strict();
 
-// GET /users/user/:username
 export const getUserByUsernameSchema = {
   params: z.object({
     username: z.string().trim().min(1, "Username দিন").max(50),
   }),
 };
 
-// PUT /users/user/:userid  (multer-এর পরে validate চলবে)
 export const updateUserSchema = {
   params: z.object({ userid: numericId }),
   body: z
@@ -91,14 +82,14 @@ export const updateUserSchema = {
         .optional(),
       work: jsonArray(workItemSchema, "Work").optional(),
       educations: jsonArray(educationItemSchema, "Education").optional(),
-      // খালি string এলে "পাসওয়ার্ড বদলাচ্ছে না" ধরা হবে (controller-এ if (password) আছে)
-      password: passwordSchema.optional().or(z.literal("")),
+      // পুরনো অ্যাপ খালি string পাঠালে error হবে না
+      password: z
+        .literal("", { error: "Use the change password option" })
+        .optional(),
     })
     .strict(),
 };
 
-// DELETE /users/user/:userid
-// পাসওয়ার্ড বনাম confirmText কোনটা লাগবে সেটা account-এর ধরনের উপর নির্ভর করে, তাই controller-ই ঠিক করবে
 export const deleteUserSchema = {
   params: z.object({ userid: numericId }),
   body: z
@@ -109,7 +100,6 @@ export const deleteUserSchema = {
     .strict(),
 };
 
-// POST /users/push-token
 export const pushTokenSchema = {
   body: z
     .object({
@@ -120,7 +110,6 @@ export const pushTokenSchema = {
     .strict(),
 };
 
-// POST /users/accept-terms
 export const acceptTermsSchema = {
   body: z
     .object({
@@ -130,8 +119,7 @@ export const acceptTermsSchema = {
     })
     .strict(),
 };
-// GET /users/user?page=&limit=
+
 export const getUsersSchema = { query: pageQuery };
 
-// GET /peoples/suggestions?cursor=&limit=
 export const getPeopleSchema = { query: idCursorQuery };

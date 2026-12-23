@@ -1,6 +1,10 @@
 import bcrypt from "bcryptjs";
 import User from "../models/usermodel.js";
-import { generateToken } from "../utils/generateToken.js";
+import {
+  createSession,
+  revokeSession,
+  revokeAllSessions,
+} from "../services/sessionService.js";
 import { TERMS_VERSION, hasAcceptedLatestTerms } from "../config/terms.js";
 import { getAccountBlockMessage } from "../utils/accountMessages.js";
 import { ACTIVE_ACCOUNT_STATUSES } from "../middleware/auth.js";
@@ -21,11 +25,9 @@ const getCookieOptions = () => ({
   path: "/",
 });
 
-// ইমেইল না থাকলে / Google-only account হলেও login-এ একটা bcrypt তুলনা চলে,
-// যাতে response-এর সময় দেখে ইমেইল আছে কিনা বোঝা না যায়
+// ইমেইল না থাকলেও login-এ একটা bcrypt তুলনা চলে, যাতে সময় দেখে ইমেইল বোঝা না যায়
 const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 10);
 
-// একটা username: নামের অংশ + র‍্যান্ডম সংখ্যা, অন্য কারো সাথে না মিললে
 const generateUniqueUsername = async (name) => {
   const baseUsername = name.toLowerCase().split(/\s+/).join("");
 
@@ -38,7 +40,6 @@ const generateUniqueUsername = async (name) => {
 
 const MAX_CREATE_ATTEMPTS = 3;
 
-// OtpError হলে সঠিক status সহ উত্তর দেয় (true ফেরত), নইলে false
 const handleOtpError = (res, err) => {
   if (!(err instanceof OtpError)) return false;
   res.status(err.status).json({
@@ -61,15 +62,9 @@ const buildUserPayload = (user) => ({
   termsUpToDate: hasAcceptedLatestTerms(user),
 });
 
-// token বানিয়ে cookie সেট করে সফল response পাঠায় (login ও verify-email দুই জায়গায় একই)
-const sendAuthSuccess = (res, user, message, status = 200) => {
-  const token = generateToken({
-    id: user._id,
-    role: user.role,
-    username: user.username,
-    greenmarkVerified: user.greenmarkVerified || false,
-  });
-
+// session বানিয়ে, cookie সেট করে সফল response পাঠায়
+const sendAuthSuccess = async (res, user, message, status = 200) => {
+  const token = await createSession(res.req, user);
   res.cookie("token", token, getCookieOptions());
 
   return res.status(status).json({
@@ -80,18 +75,13 @@ const sendAuthSuccess = (res, user, message, status = 200) => {
 };
 
 // ===================== REGISTER =====================
-// এখন token দেওয়া হয় না। ইমেইলে ৬ অঙ্কের কোড যায়, /auth/verify-email-এ কোড দিলে তবেই login হয়
 export async function register(req, res) {
   try {
-    // registerSchema আগেই যাচাই করেছে:
-    // name (trim), email (trim + lowercase), password (শক্তিশালী rule), termsAccepted === true
     const { name, email, password } = req.validatedData.body;
 
     const existing = await User.findOne({ email }).select("+password");
 
-    // emailVerified === false মানে আগে কেউ register করেছিল কিন্তু ভেরিফাই করেনি (pending)।
-    // পুরনো user-দের field-টাই নেই (undefined), তাই তারা pending নয়।
-    // pending account নতুন তথ্যে বদলে দেওয়া হয়, যাতে কেউ অন্যের ইমেইল আটকে রাখতে না পারে
+    // pending account (ভেরিফাই হয়নি) নতুন তথ্যে বদলে দেওয়া হয়
     const isPending =
       !!existing && existing.emailVerified === false && !existing.googleId;
 
@@ -135,18 +125,14 @@ export async function register(req, res) {
         } catch (err) {
           if (err.code !== 11000) throw err;
 
-          // একই ইমেইলে একসাথে দুটো request এলে unique index দ্বিতীয়টা ঠেকায়
           if (err.keyPattern?.email) {
             return res.status(409).json({ message: "Email already in use" });
           }
-
-          // username বা userid হঠাৎ মিলে গেছে (খুব বিরল): নতুন করে চেষ্টা
           if (attempt === MAX_CREATE_ATTEMPTS) throw err;
         }
       }
     }
 
-    // কোড পাঠানো। এইমাত্র কোড গেছে (cooldown) হলে আবার পাঠানো হবে না, তবুও সফল ধরা হবে
     let resendAfterSeconds = OTP_RESEND_AFTER_SECONDS;
     try {
       await issueOtp(email, "verify_email");
@@ -195,7 +181,7 @@ export async function verifyEmail(req, res) {
       return res.status(403).json({ message: getAccountBlockMessage(user) });
     }
 
-    return sendAuthSuccess(res, user, "Email verified successfully");
+    return await sendAuthSuccess(res, user, "Email verified successfully");
   } catch (err) {
     if (handleOtpError(res, err)) return;
     console.error("Verify email error:", err);
@@ -212,7 +198,6 @@ export async function resendVerification(req, res) {
       "emailVerified accountStatus",
     );
 
-    // ইমেইল আছে কিনা বোঝা যাবে না, তাই যোগ্য না হলেও একই উত্তর
     if (
       user &&
       user.emailVerified !== true &&
@@ -236,13 +221,10 @@ export async function resendVerification(req, res) {
 // ===================== LOGIN =====================
 export async function login(req, res) {
   try {
-    // loginSchema আগেই যাচাই করেছে: email (trim + lowercase), password খালি নয়
     const { email, password } = req.validatedData.body;
 
     const user = await User.findOne({ email }).select("+password");
 
-    // user না থাকলে বা শুধু Google দিয়ে খোলা account হলে (password থাকে না)
-    // dummy hash-এর সাথে তুলনা হয়, তাই তিন ক্ষেত্রেই সময় প্রায় এক
     const isMatch = await bcrypt.compare(
       password,
       user?.password || DUMMY_HASH,
@@ -252,14 +234,11 @@ export async function login(req, res) {
       return res.status(401).json({ message: "Invalid credentials" });
     }
 
-    // deleted / suspended / banned হলে login block
-    // (পাসওয়ার্ড মিললে তবেই বার্তা দেখানো হয়, তাই অন্যের account এর অবস্থা জানা যাবে না)
     if (!ACTIVE_ACCOUNT_STATUSES.includes(user.accountStatus)) {
       return res.status(403).json({ message: getAccountBlockMessage(user) });
     }
 
-    // ইমেইল ভেরিফাই না হলে ঢুকতে দেওয়া হবে না। 401 নয়, 403 (অ্যাপ 401 পেলে logout করে দেয়)।
-    // সাথে সাথে নতুন কোড পাঠানো হয়, যাতে অ্যাপ সরাসরি কোড দেওয়ার স্ক্রিনে যেতে পারে
+    // ভেরিফাই না হলে 403, আর নতুন কোড পাঠানো হয়
     if (user.emailVerified !== true) {
       let resendAfterSeconds = OTP_RESEND_AFTER_SECONDS;
       try {
@@ -281,7 +260,7 @@ export async function login(req, res) {
       });
     }
 
-    return sendAuthSuccess(res, user, "Login successful");
+    return await sendAuthSuccess(res, user, "Login successful");
   } catch (err) {
     console.error("Login error:", err);
     return res.status(500).json({ message: "Server error" });
@@ -297,8 +276,6 @@ export async function forgotPassword(req, res) {
       "+password accountStatus",
     );
 
-    // ইমেইল আছে কিনা বোঝা যাবে না, তাই সবসময় একই উত্তর।
-    // শুধু পাসওয়ার্ডওয়ালা active account-এ কোড যায় (Google-only account-এ নয়)
     if (
       user &&
       user.password &&
@@ -334,8 +311,6 @@ export async function resetPassword(req, res) {
     const salt = await bcrypt.genSalt(10);
     const hashed = await bcrypt.hash(newPassword, salt);
 
-    // কোড মেলা মানে ইমেইলের মালিকই করছে, তাই emailVerified-ও true হয়ে যায়।
-    // lastPasswordChange বসলে এর আগের সব token অচল হয়ে যায় (middleware/auth.js)
     const user = await User.findOneAndUpdate(
       { email, accountStatus: { $in: ACTIVE_ACCOUNT_STATUSES } },
       {
@@ -353,6 +328,9 @@ export async function resetPassword(req, res) {
         .json({ message: "Invalid or expired code", code: "OTP_INVALID" });
     }
 
+    // সব ডিভাইস থেকে logout
+    await revokeAllSessions(user._id, "password_reset");
+
     return res.status(200).json({
       message:
         "Password reset successful. Please log in with your new password",
@@ -367,7 +345,6 @@ export async function resetPassword(req, res) {
 // ===================== GET CURRENT USER =====================
 export async function getMe(req, res) {
   try {
-    // শুধু মালিকের জন্য অনুমোদিত field (pushToken, googleId, moderationHistory, security ইত্যাদি নয়)
     const user = await User.findOne({
       _id: req.user.id,
       accountStatus: { $nin: ["deleted"] },
@@ -388,8 +365,8 @@ export async function getMe(req, res) {
 // ===================== LOGOUT =====================
 export async function logout(req, res) {
   try {
-    if (req.user?.id) {
-      await User.findByIdAndUpdate(req.user.id, { $unset: { pushToken: 1 } });
+    if (req.user) {
+      await revokeSession(req.user.id, req.user.sid, "logout");
     }
     res.cookie("token", "", {
       ...getCookieOptions(),
